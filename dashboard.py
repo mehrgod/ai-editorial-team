@@ -287,7 +287,7 @@ def _render_previous_posts(repository: PostgresDashboardRepository) -> None:
     st.header("Previous Posts")
     selected_date = st.date_input(
         "Select date",
-        value=datetime.now(DASHBOARD_TIMEZONE).date(),
+        value=None,
         max_value=datetime.now(DASHBOARD_TIMEZONE).date(),
         key="previous_posts_date",
     )

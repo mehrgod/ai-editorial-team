@@ -1,5 +1,5 @@
 import unittest
-from datetime import datetime, time, timezone
+from datetime import date, datetime, time, timezone
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 from uuid import UUID
@@ -59,6 +59,15 @@ class DashboardHistoryTests(unittest.TestCase):
             return_value=control,
         ):
             app = AppTest.from_file(str(DASHBOARD_PATH)).run(timeout=10)
+            self.assertFalse(app.exception)
+            self.assertIsNone(app.date_input(key="previous_posts_date").value)
+            repository.get_runs_for_date.assert_not_called()
+            self.assertNotIn(
+                "Selected Day's Stories", [header.value for header in app.header]
+            )
+            app.date_input(key="previous_posts_date").set_value(
+                date(2026, 11, 10)
+            ).run(timeout=10)
             app.selectbox(key="previous_posts_run").set_value(1).run(timeout=10)
 
         self.assertFalse(app.exception)
