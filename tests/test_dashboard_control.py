@@ -6,6 +6,8 @@ from unittest.mock import Mock, patch
 from botocore.exceptions import ClientError
 from streamlit.testing.v1 import AppTest
 
+from dashboard_test_support import configure_admin_app
+
 from ai_editorial_team.infrastructure.aws.dashboard_control import (
     ECS_CLUSTER,
     ECS_SECURITY_GROUP,
@@ -532,7 +534,9 @@ class AwsDashboardControlTests(unittest.TestCase):
             "dashboard_control.AwsDashboardControl.from_default_credentials",
             return_value=control,
         ):
-            app = AppTest.from_file(str(DASHBOARD_PATH)).run(timeout=10)
+            app = configure_admin_app(AppTest.from_file(str(DASHBOARD_PATH))).run(
+                timeout=10
+            )
             app.switch_page("app_pages/admin.py").run(timeout=10)
             app.button(key="run_now_button").click().run(timeout=10)
             app.switch_page("app_pages/news.py").run(timeout=10)
@@ -575,7 +579,7 @@ class AwsDashboardControlTests(unittest.TestCase):
             "dashboard_control.AwsDashboardControl.from_default_credentials",
             return_value=control,
         ):
-            app = AppTest.from_file(str(DASHBOARD_PATH))
+            app = configure_admin_app(AppTest.from_file(str(DASHBOARD_PATH)))
             app.session_state["current_task_arn"] = TASK_ARN
             app.session_state["current_task_status"] = _task_status("PROVISIONING")
             app.run(timeout=10)
@@ -622,7 +626,9 @@ class AwsDashboardControlTests(unittest.TestCase):
             "dashboard_control.AwsDashboardControl.from_default_credentials",
             return_value=control,
         ):
-            app = AppTest.from_file(str(DASHBOARD_PATH)).run(timeout=10)
+            app = configure_admin_app(AppTest.from_file(str(DASHBOARD_PATH))).run(
+                timeout=10
+            )
             app.switch_page("app_pages/admin.py").run(timeout=10)
             self.assertEqual(
                 app.button(key="schedule_state_button").label,
@@ -665,7 +671,9 @@ class AwsDashboardControlTests(unittest.TestCase):
             "dashboard_control.AwsDashboardControl.from_default_credentials",
             return_value=control,
         ):
-            app = AppTest.from_file(str(DASHBOARD_PATH)).run(timeout=10)
+            app = configure_admin_app(AppTest.from_file(str(DASHBOARD_PATH))).run(
+                timeout=10
+            )
             app.switch_page("app_pages/admin.py").run(timeout=10)
 
         self.assertFalse(app.exception)

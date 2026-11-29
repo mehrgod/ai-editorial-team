@@ -6,6 +6,8 @@ from uuid import UUID
 
 from streamlit.testing.v1 import AppTest
 
+from dashboard_test_support import configure_admin_app
+
 from ai_editorial_team.infrastructure.aws.dashboard_control import ScheduleDetails
 
 
@@ -59,7 +61,9 @@ class DashboardHistoryTests(unittest.TestCase):
             "dashboard_control.AwsDashboardControl.from_default_credentials",
             return_value=control,
         ):
-            app = AppTest.from_file(str(DASHBOARD_PATH)).run(timeout=10)
+            app = configure_admin_app(AppTest.from_file(str(DASHBOARD_PATH))).run(
+                timeout=10
+            )
             app.switch_page("app_pages/admin.py").run(timeout=10)
             self.assertFalse(app.exception)
             self.assertIsNone(app.date_input(key="previous_posts_date").value)

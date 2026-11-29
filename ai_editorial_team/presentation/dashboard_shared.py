@@ -167,6 +167,10 @@ def _format_run_option(run, *, public: bool = False) -> str:
 
 
 def _reset_previous_run(run_key: str) -> None:
+    if run_key == "previous_posts_run":
+        from ai_editorial_team.presentation.dashboard_auth import require_admin
+
+        require_admin()
     st.session_state[run_key] = 0
 
 

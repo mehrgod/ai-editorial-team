@@ -126,15 +126,30 @@ excluded. News does not initialize AWS clients.
 
 Admin Dashboard retains run status, editorial reasoning, publication statuses,
 recent runs, historical posts, and the existing AWS schedule and ECS controls.
-AWS credentials are needed only when opening Admin Dashboard. Shared story,
+AWS credentials are needed only after admin authorization succeeds. Shared story,
 publication, and history helpers live in
 `ai_editorial_team/presentation/dashboard_shared.py`; the admin renderer lives
 in `ai_editorial_team/presentation/dashboard_admin.py`.
 
-Authentication and authorization are deferred to Phase 2. Add that guard at the
-start of `app_pages/admin.py`, before importing and calling the admin renderer.
-Keep the application local until access controls are implemented; do not deploy
-it publicly yet.
+News remains public. Admin Dashboard uses Streamlit's native Google sign-in,
+configured in the ignored `.streamlit/secrets.toml` file; see
+`.streamlit/secrets.example.toml` for the configuration structure. Set your Google
+client ID, client secret, and the administrator's email there, and keep the
+generated cookie secret private. The shared guard in
+`ai_editorial_team/presentation/dashboard_auth.py` requires a logged-in Google
+identity, a verified email matching `[admin].email` (case insensitive), and an
+unexpired ID token. Missing or invalid configuration or claims deny access.
+Authorization runs before loading the admin renderer and again before data
+loading, callbacks, and AWS actions. Log out clears administrative task, action,
+form, and history state and calls Streamlit's native logout.
+
+For local authentication, open `http://localhost:8501` so the browser's hostname
+matches the configured `http://localhost:8501/oauth2callback` redirect. Google
+sign-in returns to News; select Admin Dashboard again afterward. When the ID
+token expires, log out and sign in again. Google sign-in needs network access,
+and the Google consent screen must allow the account (add it as a test user if
+the Google application is in testing mode). No extra Google API permissions
+are requested. Keep the application local; public deployment is deferred.
 
 Generated local images are written under:
 
@@ -175,7 +190,7 @@ docker run --env-file .env ai-editorial-team
 
 ## Current Limitations
 
-- The Streamlit UI has no authentication yet and is intended for local use.
+- The Streamlit UI is intended for local use; public deployment is deferred.
 - The workflow always expects the three configured domains.
 - S3 storage is currently required even when social publishing is unavailable.
 - AI image generation is disabled in the workflow; template-rendered images are used by default.

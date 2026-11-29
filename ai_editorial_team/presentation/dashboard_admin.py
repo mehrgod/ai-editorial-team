@@ -9,7 +9,7 @@ from ai_editorial_team.infrastructure.persistence.postgres_dashboard_repository 
     PostgresDashboardRepository,
     PostgresDashboardRepositoryError,
 )
-
+from ai_editorial_team.presentation.dashboard_auth import logout_admin, require_admin
 from ai_editorial_team.presentation.dashboard_shared import (
     _render_stories,
     _render_publishing_status,
@@ -23,14 +23,18 @@ from ai_editorial_team.presentation.dashboard_shared import (
 
 
 def render() -> None:
-    """Load administrative data and controls after the page's future access guard."""
+    """Render administrative data and controls only for the current authorized user."""
+    email = require_admin()
     st.title("AI Editorial Team Dashboard")
+    st.caption(f"Signed in as {email}")
+    st.button("Log out", key="admin_logout", on_click=logout_admin)
     _initialize_session_state()
     _render_editorial_data()
     _render_workflow_controls()
 
 
 def _render_editorial_data() -> None:
+    require_admin(rerun_on_denial=True)
     try:
         repository = PostgresDashboardRepository.from_env()
         latest_run = repository.get_latest_run()
@@ -58,6 +62,7 @@ def _render_editorial_data() -> None:
 
 
 def _render_workflow_controls() -> None:
+    require_admin(rerun_on_denial=True)
     st.header("Workflow Controls")
     try:
         control = AwsDashboardControl.from_default_credentials()
@@ -73,6 +78,7 @@ def _render_workflow_controls() -> None:
 
 
 def _render_schedule_control(control: AwsDashboardControl) -> None:
+    require_admin(rerun_on_denial=True)
     with st.container(border=True):
         st.subheader("Schedule")
         try:
@@ -103,6 +109,7 @@ def _render_schedule_control(control: AwsDashboardControl) -> None:
             f"{schedule_action} Schedule",
             key="schedule_state_button",
         ):
+            require_admin(rerun_on_denial=True)
             try:
                 control.set_schedule_enabled(not schedule_is_enabled)
             except AwsDashboardControlError as exc:
@@ -118,6 +125,7 @@ def _render_schedule_control(control: AwsDashboardControl) -> None:
                 "Posting time",
                 value=schedule.posting_time,
                 step=60,
+                key="schedule_posting_time",
             )
             save_schedule = st.form_submit_button(
                 "Save Schedule",
@@ -125,6 +133,7 @@ def _render_schedule_control(control: AwsDashboardControl) -> None:
             )
 
         if save_schedule and posting_time is not None:
+            require_admin(rerun_on_denial=True)
             try:
                 updated = control.update_schedule_time(posting_time)
             except AwsDashboardControlError as exc:
@@ -138,6 +147,7 @@ def _render_schedule_control(control: AwsDashboardControl) -> None:
 
 
 def _render_run_now_control(control: AwsDashboardControl) -> None:
+    require_admin(rerun_on_denial=True)
     with st.container(border=True):
         st.subheader("Run Now")
         st.caption("Start one Fargate task without waiting for it to finish.")
@@ -152,6 +162,7 @@ def _render_run_now_control(control: AwsDashboardControl) -> None:
         processed_id = st.session_state.get("run_now_processed_id", 0)
         status_error = None
         if _has_pending_run_now_request(request_id, processed_id):
+            require_admin(rerun_on_denial=True)
             st.session_state["run_now_processed_id"] = request_id
 
             try:
@@ -162,6 +173,7 @@ def _render_run_now_control(control: AwsDashboardControl) -> None:
                 if task_arn:
                     st.session_state["current_task_arn"] = task_arn
                     st.session_state["current_task_status"] = None
+                    require_admin(rerun_on_denial=True)
                     try:
                         initial_task_status = control.get_task_status(task_arn)
                     except AwsDashboardControlError as exc:
@@ -183,6 +195,7 @@ def _render_run_now_control(control: AwsDashboardControl) -> None:
             st.caption("Task ARN")
             st.code(task_arn)
             if st.button("Refresh Status", key="refresh_task_status_button"):
+                require_admin(rerun_on_denial=True)
                 try:
                     task_status = control.get_task_status(task_arn)
                 except AwsDashboardControlError as exc:
@@ -213,6 +226,7 @@ def _initialize_session_state() -> None:
 
 
 def _queue_run_now_request() -> None:
+    require_admin()
     st.session_state["run_now_request_id"] += 1
 
 
