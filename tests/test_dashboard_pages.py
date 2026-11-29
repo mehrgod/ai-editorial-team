@@ -1,0 +1,354 @@
+import unittest
+from datetime import date, datetime, time, timezone
+from pathlib import Path
+from unittest.mock import Mock, patch
+from uuid import UUID
+
+from streamlit.testing.v1 import AppTest
+
+from ai_editorial_team.infrastructure.aws.dashboard_control import ScheduleDetails
+from ai_editorial_team.infrastructure.persistence.postgres_dashboard_repository import (
+    PostgresDashboardRepositoryError,
+)
+
+
+DASHBOARD_PATH = Path(__file__).resolve().parents[1] / "dashboard.py"
+RUN_ID = UUID("11111111-1111-1111-1111-111111111111")
+OTHER_RUN_ID = UUID("22222222-2222-2222-2222-222222222222")
+SELECTED_DATE = date(2026, 11, 10)
+STARTED_AT = datetime(2026, 11, 10, 18, tzinfo=timezone.utc)
+
+
+class DashboardPagesTests(unittest.TestCase):
+    def setUp(self):
+        self.repository = Mock()
+        self.run = {
+            "id": RUN_ID,
+            "started_at": STARTED_AT,
+            "status": "success",
+            "duration_seconds": 12,
+        }
+        self.repository.get_latest_published_run.return_value = self.run
+        self.repository.get_latest_run.return_value = self.run
+        self.repository.get_stories.return_value = [
+            _story(rank) for rank in (3, 1, 2, 4)
+        ]
+        self.repository.get_publications.return_value = [_publication("instagram")]
+        self.repository.get_recent_runs.return_value = [
+            {**self.run, "instagram_status": "published", "x_status": "failed"}
+        ]
+        self.repository.get_runs_for_date.return_value = []
+        self.control = Mock()
+        self.control.get_schedule.return_value = ScheduleDetails(
+            expression="cron(0 18 * * ? *)",
+            timezone="America/New_York",
+            posting_time=time(18),
+            state="ENABLED",
+        )
+        self.factory = self.enterContext(
+            patch(
+                "ai_editorial_team.infrastructure.aws.dashboard_control."
+                "AwsDashboardControl.from_default_credentials",
+                return_value=self.control,
+            )
+        )
+        self.aws_client = self.enterContext(patch("boto3.client"))
+        self.enterContext(
+            patch(
+                "ai_editorial_team.infrastructure.persistence.postgres_dashboard_repository."
+                "PostgresDashboardRepository.from_env",
+                return_value=self.repository,
+            )
+        )
+
+    def app(self):
+        app = AppTest.from_file(str(DASHBOARD_PATH)).run(timeout=10)
+        self.assertFalse(app.exception)
+        return app
+
+    def test_news_is_default_and_shows_three_ranked_stories_and_publication(self):
+        app = self.app()
+        self.assertEqual(app.title[0].value, "News")
+        self.assertEqual(
+            [item.value for item in app.subheader],
+            ["Headline 1", "Headline 2", "Headline 3"],
+        )
+        self.assertEqual(
+            [item.value for item in app.caption],
+            ["Rank 1 · Technology", "Rank 2 · Technology", "Rank 3 · Technology"],
+        )
+        self.assertEqual(
+            [item.value for item in app.markdown],
+            ["Summary 1", "Summary 2", "Summary 3"],
+        )
+        self.assertEqual(_links(app), ["https://example.com/instagram"])
+        self.repository.get_latest_published_run.assert_called_once_with()
+        self.repository.get_latest_run.assert_not_called()
+        self.repository.get_recent_runs.assert_not_called()
+        self.repository.get_runs_for_date.assert_not_called()
+        self.assertIsNone(app.date_input(key="news_previous_posts_date").value)
+        self.assertFalse(app.button)
+        self.assertFalse(app.metric)
+        self.assertFalse(app.expander)
+        self.assertFalse(app.dataframe)
+        self.assertFalse(app.code)
+        self.assertFalse(app.error)
+        self.factory.assert_not_called()
+        self.aws_client.assert_not_called()
+        self.assertEqual(self.control.mock_calls, [])
+
+    def test_both_successful_platform_links_render(self):
+        self.repository.get_publications.return_value = [
+            _publication("instagram"),
+            _publication("X"),
+        ]
+        self.assertEqual(
+            _links(self.app()),
+            ["https://example.com/instagram", "https://example.com/X"],
+        )
+
+    def test_failed_publication_link_is_hidden_while_successful_content_remains(self):
+        self.repository.get_publications.return_value = [
+            _publication("instagram", status="failed"),
+            _publication("x"),
+        ]
+        app = self.app()
+        self.assertEqual(_links(app), ["https://example.com/x"])
+        self.assertEqual(len(app.subheader), 3)
+        self.assertFalse(app.error)
+
+    def test_successful_publication_without_url_still_shows_stories(self):
+        self.repository.get_publications.return_value = [
+            {**_publication("x"), "url": None}
+        ]
+        app = self.app()
+        self.assertEqual(len(app.subheader), 3)
+        self.assertEqual(_links(app), [])
+
+    def test_unpublished_content_never_renders(self):
+        for publications in (
+            [],
+            [_publication("x", status="failed")],
+            [_publication("other")],
+        ):
+            with self.subTest(publications=publications):
+                self.repository.get_publications.return_value = publications
+                app = self.app()
+                self.assertFalse(app.subheader)
+                self.assertEqual(_links(app), [])
+        self.repository.get_stories.assert_not_called()
+
+    def test_no_published_runs_still_allows_browsing_history(self):
+        self.repository.get_latest_published_run.return_value = None
+        app = self.app()
+        self.assertEqual(app.info[0].value, "No published news found yet.")
+        self.assertEqual(len(app.date_input), 1)
+        self.repository.get_stories.assert_not_called()
+
+    def test_public_database_errors_are_generic(self):
+        for method in ("get_latest_published_run", "get_stories", "get_publications"):
+            with self.subTest(method=method):
+                getattr(
+                    self.repository, method
+                ).side_effect = PostgresDashboardRepositoryError(
+                    "internal resource identifier"
+                )
+                app = self.app()
+                self.assertEqual(
+                    [item.value for item in app.error],
+                    ["News is temporarily unavailable."],
+                )
+                self.assertFalse(app.subheader)
+                getattr(self.repository, method).side_effect = None
+        self.factory.assert_not_called()
+
+    def test_repository_initialization_error_is_generic(self):
+        with patch(
+            "ai_editorial_team.infrastructure.persistence.postgres_dashboard_repository."
+            "PostgresDashboardRepository.from_env",
+            side_effect=PostgresDashboardRepositoryError("DATABASE_URL internal error"),
+        ):
+            app = self.app()
+        self.assertEqual(app.error[0].value, "News is temporarily unavailable.")
+        self.factory.assert_not_called()
+
+    def test_public_history_selects_second_published_run_and_hides_run_status(self):
+        self.repository.get_runs_for_date.return_value = [
+            self.run,
+            {**self.run, "id": OTHER_RUN_ID, "started_at": STARTED_AT.replace(hour=23)},
+        ]
+        self.repository.get_stories.side_effect = lambda run_id: [
+            {**_story(1), "headline": str(run_id)}
+        ]
+        app = self.app()
+        app.date_input(key="news_previous_posts_date").set_value(SELECTED_DATE).run()
+        app.selectbox(key="news_previous_posts_run").set_value(1).run()
+        self.assertFalse(app.exception)
+        self.repository.get_runs_for_date.assert_called_with(
+            SELECTED_DATE, published_only=True
+        )
+        self.repository.get_stories.assert_called_with(OTHER_RUN_ID)
+        self.repository.get_publications.assert_called_with(OTHER_RUN_ID)
+        self.assertIn(str(OTHER_RUN_ID), [item.value for item in app.subheader])
+        self.assertTrue(
+            all("Success" not in option for option in app.selectbox[0].options)
+        )
+        self.assertFalse(app.expander)
+        self.factory.assert_not_called()
+
+    def test_history_handles_single_run_empty_date_and_errors(self):
+        app = self.app()
+        app.date_input(key="news_previous_posts_date").set_value(SELECTED_DATE).run()
+        self.assertFalse(app.exception)
+        self.assertIn(
+            "No posts found for this date.", [item.value for item in app.info]
+        )
+        self.repository.get_runs_for_date.return_value = [self.run]
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertFalse(app.selectbox)
+        self.assertIn("Selected Day's Stories", [item.value for item in app.header])
+        self.repository.get_runs_for_date.side_effect = (
+            PostgresDashboardRepositoryError("internal error")
+        )
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.error[0].value, "News is temporarily unavailable.")
+
+    def test_history_date_change_resets_run_selection(self):
+        self.repository.get_runs_for_date.return_value = [
+            self.run,
+            {**self.run, "id": OTHER_RUN_ID},
+        ]
+        app = self.app()
+        app.date_input(key="news_previous_posts_date").set_value(SELECTED_DATE).run()
+        app.selectbox(key="news_previous_posts_run").set_value(1).run()
+        app.date_input(key="news_previous_posts_date").set_value(
+            date(2026, 11, 9)
+        ).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.selectbox(key="news_previous_posts_run").value, 0)
+        self.repository.get_stories.assert_called_with(RUN_ID)
+
+    def test_history_selections_are_independent_and_survive_page_switches(self):
+        self.repository.get_runs_for_date.return_value = [
+            self.run,
+            {**self.run, "id": OTHER_RUN_ID},
+        ]
+        app = self.app()
+        app.date_input(key="news_previous_posts_date").set_value(SELECTED_DATE).run()
+        app.selectbox(key="news_previous_posts_run").set_value(1).run()
+        app.switch_page("app_pages/admin.py").run()
+        self.assertFalse(app.exception)
+        self.assertIsNone(app.date_input(key="previous_posts_date").value)
+        app.date_input(key="previous_posts_date").set_value(date(2026, 11, 9)).run()
+        app.switch_page("app_pages/news.py").run()
+        self.assertFalse(app.exception)
+        self.assertEqual(
+            app.date_input(key="news_previous_posts_date").value, SELECTED_DATE
+        )
+        self.assertEqual(app.selectbox(key="news_previous_posts_run").value, 1)
+        app.switch_page("app_pages/admin.py").run()
+        self.assertFalse(app.exception)
+        self.assertEqual(
+            app.date_input(key="previous_posts_date").value, date(2026, 11, 9)
+        )
+
+    def test_admin_preserves_editorial_metrics_history_and_controls(self):
+        self.repository.get_publications.return_value.append(
+            _publication("x", status="failed")
+        )
+        app = self.app().switch_page("app_pages/admin.py").run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.title[0].value, "AI Editorial Team Dashboard")
+        self.assertEqual(
+            [item.value for item in app.header],
+            [
+                "Last Run",
+                "Latest Stories",
+                "Publishing Status",
+                "Previous Posts",
+                "Recent Runs",
+                "Workflow Controls",
+            ],
+        )
+        self.assertEqual(len(app.metric), 6)
+        self.assertEqual(len(app.expander), 4)
+        self.assertEqual(len(app.dataframe), 1)
+        self.assertEqual(
+            app.button(key="schedule_state_button").label, "Disable Schedule"
+        )
+        self.assertEqual(app.button(key="run_now_button").label, "Run Now")
+        self.assertIn(
+            "Timezone: America/New_York", [item.value for item in app.caption]
+        )
+        self.assertIn("Status: Failed", [item.value for item in app.markdown])
+        self.factory.assert_called_once_with()
+        self.repository.get_recent_runs.assert_called_once_with()
+        self.assertEqual(app.session_state["run_now_request_id"], 0)
+        self.assertEqual(app.session_state["run_now_processed_id"], 0)
+        self.assertIsNone(app.session_state["current_task_arn"])
+        self.assertIsNone(app.session_state["current_task_status"])
+
+    def test_admin_schedule_time_form_still_updates_schedule(self):
+        self.control.update_schedule_time.return_value = ScheduleDetails(
+            expression="cron(30 9 * * ? *)",
+            timezone="America/New_York",
+            posting_time=time(9, 30),
+            state="ENABLED",
+        )
+        app = self.app().switch_page("app_pages/admin.py").run()
+        app.time_input[0].set_value(time(9, 30))
+        next(
+            button for button in app.button if button.label == "Save Schedule"
+        ).click().run()
+        self.assertFalse(app.exception)
+        self.control.update_schedule_time.assert_called_once_with(time(9, 30))
+        self.assertIn(
+            "Schedule updated to 9:30 AM (America/New_York).",
+            [item.value for item in app.success],
+        )
+
+    def test_returning_to_news_does_not_load_controls_or_expose_stored_task(self):
+        app = self.app().switch_page("app_pages/admin.py").run()
+        app.session_state["current_task_arn"] = "arn:aws:ecs:internal:task/example"
+        self.factory.reset_mock()
+        self.control.reset_mock()
+
+        app.switch_page("app_pages/news.py").run()
+
+        self.assertFalse(app.exception)
+        self.factory.assert_not_called()
+        self.assertEqual(self.control.mock_calls, [])
+        self.assertFalse(app.code)
+        self.assertFalse(app.button)
+        self.assertEqual(
+            app.session_state["current_task_arn"], "arn:aws:ecs:internal:task/example"
+        )
+
+
+def _story(rank):
+    return {
+        "rank": rank,
+        "domain": "Technology",
+        "headline": f"Headline {rank}",
+        "summary": f"Summary {rank}",
+        "editorial_reason": "Internal editorial reason",
+    }
+
+
+def _publication(platform, *, status="published"):
+    return {
+        "platform": platform,
+        "status": status,
+        "url": f"https://example.com/{platform}",
+        "published_at": STARTED_AT,
+    }
+
+
+def _links(app):
+    return [item.proto.url for item in app.get("link_button")]
+
+
+if __name__ == "__main__":
+    unittest.main()

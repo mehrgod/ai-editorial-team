@@ -19,7 +19,7 @@ from ai_editorial_team.infrastructure.aws.dashboard_control import (
     parse_daily_cron_time,
     rebuild_daily_cron_expression,
 )
-from dashboard import _has_pending_run_now_request
+from ai_editorial_team.presentation.dashboard_admin import _has_pending_run_now_request
 
 
 SCHEDULE_RESPONSE = {
@@ -512,6 +512,7 @@ class AwsDashboardControlTests(unittest.TestCase):
     def test_one_button_action_calls_run_task_once_across_streamlit_reruns(self):
         repository = Mock()
         repository.get_latest_run.return_value = None
+        repository.get_latest_published_run.return_value = None
         control = Mock()
         control.get_schedule.return_value = ScheduleDetails(
             expression="cron(0 12 * * ? *)",
@@ -532,13 +533,18 @@ class AwsDashboardControlTests(unittest.TestCase):
             return_value=control,
         ):
             app = AppTest.from_file(str(DASHBOARD_PATH)).run(timeout=10)
+            app.switch_page("app_pages/admin.py").run(timeout=10)
             app.button(key="run_now_button").click().run(timeout=10)
+            app.switch_page("app_pages/news.py").run(timeout=10)
+            app.switch_page("app_pages/admin.py").run(timeout=10)
             app.run(timeout=10)
 
         self.assertFalse(app.exception)
         control.run_now.assert_called_once_with()
         control.get_task_status.assert_called_once_with(TASK_ARN)
         self.assertEqual(app.session_state["current_task_arn"], TASK_ARN)
+        self.assertEqual(app.session_state["run_now_request_id"], 1)
+        self.assertEqual(app.session_state["run_now_processed_id"], 1)
         self.assertEqual(
             app.session_state["current_task_status"].last_status,
             "PROVISIONING",
@@ -550,6 +556,7 @@ class AwsDashboardControlTests(unittest.TestCase):
     def test_refresh_status_keeps_task_arn_and_does_not_run_another_task(self):
         repository = Mock()
         repository.get_latest_run.return_value = None
+        repository.get_latest_published_run.return_value = None
         control = Mock()
         control.get_schedule.return_value = ScheduleDetails(
             expression="cron(0 12 * * ? *)",
@@ -572,6 +579,7 @@ class AwsDashboardControlTests(unittest.TestCase):
             app.session_state["current_task_arn"] = TASK_ARN
             app.session_state["current_task_status"] = _task_status("PROVISIONING")
             app.run(timeout=10)
+            app.switch_page("app_pages/admin.py").run(timeout=10)
             app.button(key="refresh_task_status_button").click().run(timeout=10)
             app.run(timeout=10)
 
@@ -588,6 +596,7 @@ class AwsDashboardControlTests(unittest.TestCase):
     def test_enabled_schedule_shows_disable_action_and_one_click_updates_once(self):
         repository = Mock()
         repository.get_latest_run.return_value = None
+        repository.get_latest_published_run.return_value = None
         enabled = ScheduleDetails(
             expression="cron(0 12 * * ? *)",
             timezone="America/New_York",
@@ -614,6 +623,7 @@ class AwsDashboardControlTests(unittest.TestCase):
             return_value=control,
         ):
             app = AppTest.from_file(str(DASHBOARD_PATH)).run(timeout=10)
+            app.switch_page("app_pages/admin.py").run(timeout=10)
             self.assertEqual(
                 app.button(key="schedule_state_button").label,
                 "Disable Schedule",
@@ -637,6 +647,7 @@ class AwsDashboardControlTests(unittest.TestCase):
     def test_disabled_schedule_shows_enable_action(self):
         repository = Mock()
         repository.get_latest_run.return_value = None
+        repository.get_latest_published_run.return_value = None
         control = Mock()
         control.get_schedule.return_value = ScheduleDetails(
             expression="cron(0 12 * * ? *)",
@@ -655,6 +666,7 @@ class AwsDashboardControlTests(unittest.TestCase):
             return_value=control,
         ):
             app = AppTest.from_file(str(DASHBOARD_PATH)).run(timeout=10)
+            app.switch_page("app_pages/admin.py").run(timeout=10)
 
         self.assertFalse(app.exception)
         self.assertEqual(

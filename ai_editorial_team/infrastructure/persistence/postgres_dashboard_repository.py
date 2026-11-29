@@ -12,6 +12,14 @@ from psycopg.rows import dict_row
 DASHBOARD_TIMEZONE_NAME = "America/New_York"
 DASHBOARD_TIMEZONE = ZoneInfo(DASHBOARD_TIMEZONE_NAME)
 
+_PUBLISHED_RUN_FILTER = """
+    EXISTS (
+        SELECT 1 FROM publications AS p
+        WHERE p.run_id = runs.id AND p.status = 'published'
+            AND LOWER(p.platform) IN ('instagram', 'x')
+    )
+"""
+
 
 class PostgresDashboardRepositoryError(RuntimeError):
     """Raised when dashboard data cannot be loaded from PostgreSQL."""
@@ -58,6 +66,17 @@ class PostgresDashboardRepository:
             (run_id,),
         )
 
+    def get_latest_published_run(self) -> dict[str, Any] | None:
+        return self._fetch_one(
+            f"""
+            SELECT id, started_at, finished_at, status, duration_seconds
+            FROM runs
+            WHERE {_PUBLISHED_RUN_FILTER}
+            ORDER BY started_at DESC NULLS LAST
+            LIMIT 1
+            """
+        )
+
     def get_publications(self, run_id: UUID) -> list[dict[str, Any]]:
         return self._fetch_all(
             """
@@ -73,18 +92,22 @@ class PostgresDashboardRepository:
             (run_id,),
         )
 
-    def get_runs_for_date(self, selected_date: date) -> list[dict[str, Any]]:
+    def get_runs_for_date(
+        self, selected_date: date, *, published_only: bool = False
+    ) -> list[dict[str, Any]]:
         start_at = datetime.combine(selected_date, time.min, DASHBOARD_TIMEZONE)
         end_at = datetime.combine(
             selected_date + timedelta(days=1),
             time.min,
             DASHBOARD_TIMEZONE,
         )
+        published_filter = f"AND {_PUBLISHED_RUN_FILTER}" if published_only else ""
         return self._fetch_all(
-            """
+            f"""
             SELECT id, started_at, finished_at, status, duration_seconds
             FROM runs
             WHERE started_at >= %s AND started_at < %s
+                {published_filter}
             ORDER BY started_at ASC
             """,
             (start_at, end_at),

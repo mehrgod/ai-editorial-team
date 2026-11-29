@@ -22,6 +22,7 @@ class DashboardHistoryTests(unittest.TestCase):
         evening_run = _run(EVENING_RUN_ID, hour=23)
         repository = Mock()
         repository.get_latest_run.return_value = latest_run
+        repository.get_latest_published_run.return_value = None
         repository.get_runs_for_date.return_value = [morning_run, evening_run]
         repository.get_recent_runs.return_value = []
         repository.get_stories.side_effect = lambda run_id: [
@@ -59,15 +60,16 @@ class DashboardHistoryTests(unittest.TestCase):
             return_value=control,
         ):
             app = AppTest.from_file(str(DASHBOARD_PATH)).run(timeout=10)
+            app.switch_page("app_pages/admin.py").run(timeout=10)
             self.assertFalse(app.exception)
             self.assertIsNone(app.date_input(key="previous_posts_date").value)
             repository.get_runs_for_date.assert_not_called()
             self.assertNotIn(
                 "Selected Day's Stories", [header.value for header in app.header]
             )
-            app.date_input(key="previous_posts_date").set_value(
-                date(2026, 11, 10)
-            ).run(timeout=10)
+            app.date_input(key="previous_posts_date").set_value(date(2026, 11, 10)).run(
+                timeout=10
+            )
             app.selectbox(key="previous_posts_run").set_value(1).run(timeout=10)
 
         self.assertFalse(app.exception)

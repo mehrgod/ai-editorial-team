@@ -32,6 +32,8 @@ doc/                  Project documentation and historical milestone notes
 scripts/              Local helper scripts
 tests/                Unit tests with fakes/mocks around external services
 main.py               CLI entrypoint
+dashboard.py          Streamlit entrypoint and native page navigation
+app_pages/            News landing page and Admin Dashboard page
 ```
 
 The implementation follows a clean architecture style: the application layer depends on domain ports, while infrastructure adapters handle concrete APIs.
@@ -99,6 +101,41 @@ python main.py
 
 The command prints ranked stories, generated captions, local image paths, S3 object keys, presigned image URLs, and publication status for Instagram and X.
 
+Launch the Streamlit application locally from your activated virtual environment:
+
+```bash
+python -m streamlit run dashboard.py --server.address 127.0.0.1
+```
+
+If using the existing `.venv311` environment in this checkout, invoke its Python
+directly to avoid picking up an older Streamlit launcher from Anaconda base:
+
+```bash
+.venv311/bin/python -m streamlit run dashboard.py --server.address 127.0.0.1
+```
+
+Set `DATABASE_URL` in your environment or local `.env` file to read existing
+PostgreSQL dashboard data. Use the sidebar to switch between **News** (the
+default page at `/`) and **Admin Dashboard** (at `/admin`).
+
+News shows the three ranked stories from the latest run with a successful
+Instagram or X publication, plus a date picker for published history. Only
+successful publication links are shown; a missing link does not hide a
+successfully published story package. Runs with no successful publications are
+excluded. News does not initialize AWS clients.
+
+Admin Dashboard retains run status, editorial reasoning, publication statuses,
+recent runs, historical posts, and the existing AWS schedule and ECS controls.
+AWS credentials are needed only when opening Admin Dashboard. Shared story,
+publication, and history helpers live in
+`ai_editorial_team/presentation/dashboard_shared.py`; the admin renderer lives
+in `ai_editorial_team/presentation/dashboard_admin.py`.
+
+Authentication and authorization are deferred to Phase 2. Add that guard at the
+start of `app_pages/admin.py`, before importing and calling the admin renderer.
+Keep the application local until access controls are implemented; do not deploy
+it publicly yet.
+
 Generated local images are written under:
 
 ```text
@@ -138,7 +175,7 @@ docker run --env-file .env ai-editorial-team
 
 ## Current Limitations
 
-- The application is CLI-first. There is no web UI or API server.
+- The Streamlit UI has no authentication yet and is intended for local use.
 - The workflow always expects the three configured domains.
 - S3 storage is currently required even when social publishing is unavailable.
 - AI image generation is disabled in the workflow; template-rendered images are used by default.

@@ -23,6 +23,54 @@ class PostgresDashboardRepositoryTests(unittest.TestCase):
         "ai_editorial_team.infrastructure.persistence."
         "postgres_dashboard_repository.psycopg.connect"
     )
+    def test_latest_published_run_filters_publications_before_limiting(self, connect):
+        _, cursor = _mock_connection(connect)
+        expected = {"id": RUN_ID, "started_at": STARTED_AT}
+        cursor.fetchone.return_value = expected
+        repository = PostgresDashboardRepository("postgresql://test")
+
+        self.assertIs(repository.get_latest_published_run(), expected)
+
+        statement = cursor.execute.call_args.args[0]
+        self.assertIn("EXISTS", statement)
+        self.assertIn("p.run_id = runs.id", statement)
+        self.assertIn("p.status = 'published'", statement)
+        self.assertIn("LOWER(p.platform) IN ('instagram', 'x')", statement)
+        self.assertLess(statement.index("EXISTS"), statement.index("LIMIT 1"))
+        self.assertIn("ORDER BY started_at DESC NULLS LAST", statement)
+
+    @patch(
+        "ai_editorial_team.infrastructure.persistence."
+        "postgres_dashboard_repository.psycopg.connect"
+    )
+    def test_public_history_filters_publications_and_preserves_date_boundaries(
+        self, connect
+    ):
+        _, cursor = _mock_connection(connect)
+        cursor.fetchall.return_value = []
+        repository = PostgresDashboardRepository("postgresql://test")
+
+        self.assertEqual(
+            repository.get_runs_for_date(date(2026, 11, 1), published_only=True), []
+        )
+
+        statement, parameters = cursor.execute.call_args.args
+        self.assertIn("p.run_id = runs.id", statement)
+        self.assertIn("p.status = 'published'", statement)
+        self.assertIn("LOWER(p.platform) IN ('instagram', 'x')", statement)
+        self.assertIn("ORDER BY started_at ASC", statement)
+        self.assertEqual(
+            [value.astimezone(timezone.utc) for value in parameters],
+            [
+                datetime(2026, 11, 1, 4, tzinfo=timezone.utc),
+                datetime(2026, 11, 2, 5, tzinfo=timezone.utc),
+            ],
+        )
+
+    @patch(
+        "ai_editorial_team.infrastructure.persistence."
+        "postgres_dashboard_repository.psycopg.connect"
+    )
     def test_get_latest_run_orders_by_started_at_desc(self, connect):
         connection, cursor = _mock_connection(connect)
         expected = {
@@ -131,6 +179,7 @@ class PostgresDashboardRepositoryTests(unittest.TestCase):
         self.assertIn("started_at >= %s", statement)
         self.assertIn("started_at < %s", statement)
         self.assertIn("ORDER BY started_at ASC", statement)
+        self.assertNotIn("EXISTS", statement)
         self.assertEqual(start_at.tzinfo, DASHBOARD_TIMEZONE)
         self.assertEqual(end_at.tzinfo, DASHBOARD_TIMEZONE)
         self.assertEqual(
