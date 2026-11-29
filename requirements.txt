@@ -6,4 +6,5 @@ typing_extensions>=4.7.0
 boto3>=1.34.0,<2.0.0
 pillow>=10.0.0,<12.0.0
 psycopg[binary]
-streamlit>=1.36.0,<2.0.0
+streamlit>=1.45.0,<2.0.0
+Authlib>=1.3.2,<2.0.0
