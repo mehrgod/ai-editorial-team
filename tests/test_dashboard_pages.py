@@ -5,11 +5,13 @@ from unittest.mock import Mock, patch
 from uuid import UUID
 
 from streamlit.testing.v1 import AppTest
+import psycopg
 
 from dashboard_test_support import configure_admin_app
 
 from ai_editorial_team.infrastructure.aws.dashboard_control import ScheduleDetails
 from ai_editorial_team.infrastructure.persistence.postgres_dashboard_repository import (
+    PostgresDashboardRepository,
     PostgresDashboardRepositoryError,
 )
 
@@ -174,6 +176,30 @@ class DashboardPagesTests(unittest.TestCase):
         ):
             app = self.app()
         self.assertEqual(app.error[0].value, "News is temporarily unavailable.")
+        self.factory.assert_not_called()
+
+    def test_driver_failure_is_logged_safely_while_news_remains_generic(self):
+        secret = "NEVER_PRINT_database_password_or_host"
+        repository = PostgresDashboardRepository(f"postgresql://{secret}")
+        module = (
+            "ai_editorial_team.infrastructure.persistence.postgres_dashboard_repository"
+        )
+        with patch(
+            f"{module}.PostgresDashboardRepository.from_env", return_value=repository
+        ), patch(
+            f"{module}.psycopg.connect",
+            side_effect=psycopg.OperationalError(f"Network is unreachable: {secret}"),
+        ), self.assertLogs(
+            module, level="ERROR"
+        ) as logs:
+            app = self.app()
+
+        self.assertEqual(app.error[0].value, "News is temporarily unavailable.")
+        self.assertFalse(app.exception)
+        self.assertIn("stage=connect", logs.output[0])
+        self.assertIn("reason=network_unreachable", logs.output[0])
+        self.assertNotIn(secret, logs.output[0])
+        self.assertNotIn("postgresql://", logs.output[0])
         self.factory.assert_not_called()
 
     def test_public_history_selects_second_published_run_and_hides_run_status(self):

@@ -10,15 +10,131 @@ from psycopg.rows import dict_row
 from ai_editorial_team.infrastructure.persistence.postgres_dashboard_repository import (
     DASHBOARD_TIMEZONE,
     PostgresDashboardRepository,
+    PostgresDashboardRepositoryConfigurationError,
     PostgresDashboardRepositoryError,
 )
 
 
 RUN_ID = UUID("12345678-1234-5678-1234-567812345678")
 STARTED_AT = datetime(2026, 11, 10, 12, 0, tzinfo=timezone.utc)
+LOGGER = "ai_editorial_team.infrastructure.persistence.postgres_dashboard_repository"
+SENSITIVE = "DO_NOT_LOG_this_password_or_hostname"
 
 
 class PostgresDashboardRepositoryTests(unittest.TestCase):
+    def test_missing_database_url_logs_configuration_failure_without_environment_values(
+        self,
+    ):
+        with patch(f"{LOGGER}.load_dotenv", return_value=False), patch.dict(
+            "os.environ", {"UNRELATED_SECRET": SENSITIVE}, clear=True
+        ), self.assertLogs(LOGGER, level="ERROR") as logs:
+            with self.assertRaises(PostgresDashboardRepositoryConfigurationError):
+                PostgresDashboardRepository.from_env()
+
+        self.assertIn("DATABASE_URL is missing or empty", logs.output[0])
+        self.assertIn("root-level Streamlit secret", logs.output[0])
+        self.assertNotIn(SENSITIVE, logs.output[0])
+
+    def test_environment_database_url_works_when_dotenv_file_is_absent(self):
+        database_url = f"postgresql://readonly:{SENSITIVE}@example.invalid/postgres"
+        with patch(f"{LOGGER}.load_dotenv", return_value=False) as dotenv, patch.dict(
+            "os.environ", {"DATABASE_URL": database_url}, clear=True
+        ), self.assertNoLogs(LOGGER, level="ERROR"):
+            repository = PostgresDashboardRepository.from_env()
+
+        self.assertEqual(repository.database_url, database_url)
+        dotenv.assert_called_once_with(".env")
+
+    @patch(f"{LOGGER}.psycopg.connect")
+    def test_connection_diagnostics_classify_failure_without_exposing_driver_text(
+        self, connect
+    ):
+        repository = PostgresDashboardRepository(f"postgresql://{SENSITIVE}")
+        for message, reason in (
+            ("could not translate host name", "dns_resolution_failed"),
+            ("Network is unreachable", "network_unreachable"),
+            ("Connection refused", "connection_refused"),
+            ("connection timeout expired", "connection_timeout"),
+            ("password authentication failed", "authentication_failed"),
+            ("SSL certificate verify failed", "tls_failure"),
+            ("invalid connection option", "invalid_connection_settings"),
+            ("unrecognized failure", "database_error"),
+        ):
+            with self.subTest(reason=reason):
+                connect.side_effect = psycopg.OperationalError(
+                    f"{message}: {SENSITIVE}"
+                )
+                with self.assertLogs(LOGGER, level="ERROR") as logs:
+                    with self.assertRaises(PostgresDashboardRepositoryError):
+                        repository.get_latest_published_run()
+                self.assertIn(
+                    "operation=latest_published_run stage=connect", logs.output[0]
+                )
+                self.assertIn(
+                    "error_type=OperationalError sqlstate=unavailable", logs.output[0]
+                )
+                self.assertIn(f"reason={reason}", logs.output[0])
+                self._assert_logs_are_safe(logs)
+
+    @patch(f"{LOGGER}.psycopg.connect")
+    def test_query_permissions_schema_and_authentication_codes_are_logged_safely(
+        self, connect
+    ):
+        repository = PostgresDashboardRepository(f"postgresql://{SENSITIVE}")
+        for error, sqlstate, reason in (
+            (psycopg.errors.InsufficientPrivilege, "42501", "insufficient_privilege"),
+            (psycopg.errors.UndefinedTable, "42P01", "table_not_found_or_not_visible"),
+            (psycopg.errors.UndefinedColumn, "42703", "column_not_found"),
+            (psycopg.errors.InvalidPassword, "28P01", "authentication_failed"),
+        ):
+            with self.subTest(sqlstate=sqlstate):
+                connection, cursor = _mock_connection(connect)
+                cursor.execute.side_effect = error(SENSITIVE)
+                with self.assertLogs(LOGGER, level="ERROR") as logs:
+                    with self.assertRaises(PostgresDashboardRepositoryError):
+                        repository.get_latest_published_run()
+                self.assertIn(
+                    "operation=latest_published_run stage=execute", logs.output[0]
+                )
+                self.assertIn(f"sqlstate={sqlstate} reason={reason}", logs.output[0])
+                self.assertNotIn("SELECT", logs.output[0])
+                connection.close.assert_called_once_with()
+                self._assert_logs_are_safe(logs)
+
+    @patch(f"{LOGGER}.psycopg.connect")
+    def test_fetch_failure_logs_stage_without_query_parameters(self, connect):
+        connection, cursor = _mock_connection(connect)
+        cursor.fetchall.side_effect = psycopg.DataError(SENSITIVE)
+        repository = PostgresDashboardRepository(f"postgresql://{SENSITIVE}")
+        with self.assertLogs(LOGGER, level="ERROR") as logs:
+            with self.assertRaises(PostgresDashboardRepositoryError):
+                repository.get_stories(RUN_ID)
+        self.assertIn("operation=stories stage=fetch", logs.output[0])
+        self.assertNotIn(str(RUN_ID), logs.output[0])
+        connection.close.assert_called_once_with()
+        self._assert_logs_are_safe(logs)
+
+    @patch(f"{LOGGER}.psycopg.connect")
+    def test_malformed_sqlstate_cannot_inject_sensitive_text_into_logs(self, connect):
+        class InvalidSqlstateError(psycopg.Error):
+            sqlstate = f"{SENSITIVE}\nforged log line"
+
+        connect.side_effect = InvalidSqlstateError(SENSITIVE)
+        repository = PostgresDashboardRepository(f"postgresql://{SENSITIVE}")
+        with self.assertLogs(LOGGER, level="ERROR") as logs:
+            with self.assertRaises(PostgresDashboardRepositoryError):
+                repository.get_latest_run()
+        self.assertIn("sqlstate=unavailable", logs.output[0])
+        self.assertNotIn("forged log line", logs.output[0])
+        self._assert_logs_are_safe(logs)
+
+    def _assert_logs_are_safe(self, logs):
+        self.assertEqual(len(logs.records), 1)
+        self.assertNotIn(SENSITIVE, logs.output[0])
+        self.assertNotIn("postgresql://", logs.output[0])
+        self.assertIsNone(logs.records[0].exc_info)
+        self.assertIsNone(logs.records[0].stack_info)
+
     @patch(
         "ai_editorial_team.infrastructure.persistence."
         "postgres_dashboard_repository.psycopg.connect"
