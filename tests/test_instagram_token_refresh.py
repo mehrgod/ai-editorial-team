@@ -28,6 +28,9 @@ from ai_editorial_team.infrastructure.publishing.token_secrets import (
     TokenSecretError,
     update_secret_values,
 )
+from ai_editorial_team.infrastructure.publishing.x_publisher import (
+    _update_x_tokens_in_secret,
+)
 from main import _create_optional_publisher
 
 
@@ -319,8 +322,11 @@ class InstagramTokenRefreshTests(unittest.TestCase):
 
     def test_concurrent_x_changes_are_preserved(self):
         client = VersionedSecretsManagerClient(stored_values())
-        client.before_promote = lambda: client.concurrent_update(
-            {"X_ACCESS_TOKEN": "rotated-x", "X_REFRESH_TOKEN": "rotated-refresh"}
+        client.before_promote = lambda: _update_x_tokens_in_secret(
+            client=client,
+            secret_id="ai-editorial-team/prod",
+            access_token="rotated-x",
+            refresh_token="rotated-refresh",
         )
         with patch(f"{MODULE}._refresh_instagram_token", return_value="new-instagram"):
             self.assertEqual(
@@ -329,6 +335,25 @@ class InstagramTokenRefreshTests(unittest.TestCase):
         self.assertEqual(client.secret_payload["X_ACCESS_TOKEN"], "rotated-x")
         self.assertEqual(client.secret_payload["X_REFRESH_TOKEN"], "rotated-refresh")
         self.assertEqual(client.labels, {})
+
+    def test_x_direct_write_preserves_a_completed_instagram_refresh(self):
+        client = VersionedSecretsManagerClient(stored_values())
+        with patch(
+            f"{MODULE}._refresh_instagram_token", return_value="fresh-instagram"
+        ):
+            _prepare_instagram_token(client=client, now=NOW)
+        _update_x_tokens_in_secret(
+            client=client,
+            secret_id="ai-editorial-team/prod",
+            access_token="fresh-x",
+            refresh_token="fresh-x-refresh",
+        )
+        self.assertEqual(client.secret_payload["META_ACCESS_TOKEN"], "fresh-instagram")
+        self.assertEqual(
+            client.secret_payload["META_TOKEN_REFRESHED_AT"], NOW.isoformat()
+        )
+        self.assertEqual(client.secret_payload["X_ACCESS_TOKEN"], "fresh-x")
+        self.assertEqual(client.secret_payload["X_REFRESH_TOKEN"], "fresh-x-refresh")
 
     def test_successful_promotion_with_lost_response_is_recognized(self):
         client = VersionedSecretsManagerClient(stored_values())

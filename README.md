@@ -107,16 +107,30 @@ publishing is skipped after a failed refresh, since Meta's TTL is slightly less
 than 60 days. Expired or revoked tokens require manual reauthorization. A failed
 secret update stops Instagram publishing. X is still attempted independently.
 
-Instagram and X merge only their own token fields and conditionally promote a
-new secret version. Concurrent changes are re-read and merged, preserving the
-other platform's credentials and unrelated settings. Other automated writers to
-this shared secret must also use version-checked updates. The workflow's ECS
-**task role** needs `secretsmanager:GetSecretValue`, `secretsmanager:PutSecretValue`,
-and [`secretsmanager:UpdateSecretVersionStage`](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_UpdateSecretVersionStage.html)
-for this secret; ECS execution-role permission for secret injection alone is
-insufficient. Customer-managed KMS encryption additionally requires the existing
-key's decrypt/data-key permissions. No infrastructure or IAM policies are changed
-by this implementation.
+X uses the previously working token flow from commit `377df67`: read the current
+tokens from Secrets Manager, refresh through X OAuth, re-read the full secret,
+merge the returned X token pair, and save with a direct `PutSecretValue`. It does
+not use Instagram's version-staging helper or require version-promotion permission.
+The application does not retry an ambiguous X secret write with the old result.
+
+Both publishers merge only their own fields, preserving the other platform's
+credentials and unrelated settings from the snapshot they read. Instagram retains
+its version-checked promotion and retries if an X write wins before that promotion.
+**This is not an atomic update across ECS executions.** An Instagram refresh
+committed after X reads the secret but before X writes can still be overwritten.
+Overlapping X executions can also consume the same refresh token or overwrite a
+newer token pair. Avoid overlapping workflow executions, including Run Now versus
+scheduled runs; the application currently has no distributed refresh lock. A
+successful OAuth rotation followed by a failed secret write can require manual
+reauthorization. Restoring code does not repair an already-invalid stored token.
+
+The workflow's ECS **task role** needs `secretsmanager:GetSecretValue` and
+`secretsmanager:PutSecretValue` for this secret. Instagram additionally requires
+[`secretsmanager:UpdateSecretVersionStage`](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_UpdateSecretVersionStage.html).
+ECS execution-role permission for secret injection alone is insufficient.
+Customer-managed KMS encryption additionally requires the existing key's
+decrypt/data-key permissions. No infrastructure or IAM policies are changed by
+this implementation.
 
 Local development can use the same Secrets Manager flow with a local AWS profile.
 For manual local publishing without token storage, set

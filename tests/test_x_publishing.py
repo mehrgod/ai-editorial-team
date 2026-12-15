@@ -1,19 +1,27 @@
+import io
+import logging
 import os
 import tempfile
 import unittest
+from email.message import Message
 from pathlib import Path
 from unittest.mock import patch
 from urllib import parse as urllib_parse
+from urllib.error import HTTPError, URLError
 
 from token_test_support import VersionedSecretsManagerClient
 
 from ai_editorial_team.domain.ports import SocialPublisher
 from ai_editorial_team.infrastructure.publishing.x_publisher import (
     XMediaUploadError,
+    XHttpApi,
     XPostCreationError,
     XPublisher,
     XPublishingConfig,
     XTokenRefreshResult,
+    XTokenPersistenceError,
+    XStoredTokens,
+    XPublishingError,
     create_x_publisher_from_env,
     _refresh_x_oauth_token,
     _read_x_tokens_from_secret,
@@ -186,6 +194,8 @@ class XPublishingTests(unittest.TestCase):
                 "OPENAI_API_KEY": "keep-me",
                 "X_ACCESS_TOKEN": "old-access-token",
                 "X_REFRESH_TOKEN": "old-refresh-token",
+                "META_ACCESS_TOKEN": "current-instagram-token",
+                "META_TOKEN_REFRESHED_AT": "2026-12-14T12:00:00+00:00",
             }
         )
 
@@ -202,6 +212,11 @@ class XPublishingTests(unittest.TestCase):
         self.assertEqual(updated_secret["OPENAI_API_KEY"], "keep-me")
         self.assertEqual(updated_secret["X_ACCESS_TOKEN"], "fresh-access-token")
         self.assertEqual(updated_secret["X_REFRESH_TOKEN"], "rotated-refresh-token")
+        self.assertEqual(updated_secret["META_ACCESS_TOKEN"], "current-instagram-token")
+        self.assertEqual(
+            updated_secret["META_TOKEN_REFRESHED_AT"], "2026-12-14T12:00:00+00:00"
+        )
+        self.assertEqual(client.stage_calls, [])
 
     def test_secret_read_returns_current_x_tokens(self):
         client = RecordingSecretsManagerClient(
@@ -221,9 +236,9 @@ class XPublishingTests(unittest.TestCase):
         self.assertEqual(tokens.access_token, "current-access-token")
         self.assertEqual(tokens.refresh_token, "current-refresh-token")
 
-    def test_x_update_preserves_a_concurrent_instagram_refresh(self):
+    def test_x_update_preserves_the_latest_committed_instagram_refresh(self):
         client = RecordingSecretsManagerClient({"META_ACCESS_TOKEN": "old-instagram"})
-        client.before_promote = lambda: client.concurrent_update(
+        client.concurrent_update(
             {
                 "META_ACCESS_TOKEN": "new-instagram",
                 "META_TOKEN_REFRESHED_AT": "new-time",
@@ -241,6 +256,150 @@ class XPublishingTests(unittest.TestCase):
         self.assertEqual(client.secret_payload["META_TOKEN_REFRESHED_AT"], "new-time")
         self.assertEqual(client.secret_payload["X_ACCESS_TOKEN"], "fresh-access-token")
         self.assertEqual(client.labels, {})
+        self.assertEqual(client.stage_calls, [])
+
+    def test_x_write_uses_only_the_previously_working_put_secret_value_arguments(self):
+        client = RecordingSecretsManagerClient({"META_ACCESS_TOKEN": "keep-instagram"})
+        with patch.object(
+            client, "put_secret_value", wraps=client.put_secret_value
+        ) as put, patch.object(
+            client, "update_secret_version_stage", side_effect=PermissionError("denied")
+        ) as promote:
+            _update_x_tokens_in_secret(
+                client=client,
+                secret_id="ai-editorial-team/prod",
+                access_token="new-access",
+                refresh_token="new-refresh",
+            )
+        self.assertEqual(set(put.call_args.kwargs), {"SecretId", "SecretString"})
+        promote.assert_not_called()
+        self.assertEqual(client.secret_payload["X_REFRESH_TOKEN"], "new-refresh")
+
+    def test_lost_write_response_does_not_retry_and_overwrite_a_later_x_rotation(self):
+        client = RecordingSecretsManagerClient({"META_ACCESS_TOKEN": "keep-instagram"})
+        original = client.put_secret_value
+
+        def lost_response(**kwargs):
+            original(**kwargs)
+            if len(client.put_calls) == 1:
+                _update_x_tokens_in_secret(
+                    client=client,
+                    secret_id="ai-editorial-team/prod",
+                    access_token="second-access",
+                    refresh_token="second-refresh",
+                )
+                raise TimeoutError("sensitive AWS response")
+
+        with patch.object(
+            client, "put_secret_value", side_effect=lost_response
+        ), self.assertRaises(XTokenPersistenceError):
+            _update_x_tokens_in_secret(
+                client=client,
+                secret_id="ai-editorial-team/prod",
+                access_token="first-access",
+                refresh_token="first-refresh",
+            )
+        self.assertEqual(len(client.put_calls), 2)
+        self.assertEqual(client.secret_payload["X_ACCESS_TOKEN"], "second-access")
+        self.assertEqual(client.secret_payload["X_REFRESH_TOKEN"], "second-refresh")
+        self.assertEqual(client.secret_payload["META_ACCESS_TOKEN"], "keep-instagram")
+
+    def test_factory_persists_rotated_refresh_token_and_uses_new_access_token(self):
+        module = "ai_editorial_team.infrastructure.publishing.x_publisher"
+        with patch.dict(
+            os.environ,
+            {
+                "X_CLIENT_ID": "client-id",
+                "X_CLIENT_SECRET": "client-secret",
+                "X_REFRESH_TOKEN": "stale-environment",
+            },
+            clear=True,
+        ), patch(f"{module}.load_dotenv"), patch(
+            f"{module}._read_x_tokens_from_secrets_manager",
+            return_value=XStoredTokens("current-access", "current-refresh"),
+        ), patch(
+            f"{module}._refresh_x_oauth_token",
+            return_value=XTokenRefreshResult("new-access", "new-refresh"),
+        ) as refresh, patch(
+            f"{module}._update_x_tokens_in_secrets_manager"
+        ) as persist:
+            publisher = create_x_publisher_from_env()
+        self.assertEqual(refresh.call_args.args[0].refresh_token, "current-refresh")
+        persist.assert_called_once_with(
+            secret_id="ai-editorial-team/prod",
+            access_token="new-access",
+            refresh_token="new-refresh",
+        )
+        assert isinstance(publisher.api, XHttpApi)
+        self.assertEqual(publisher.api.config.user_access_token, "new-access")
+        self.assertEqual(publisher.api.config.refresh_token, "new-refresh")
+
+    def test_http_and_network_errors_do_not_expose_credentials_in_logs(self):
+        module = "ai_editorial_team.infrastructure.publishing.x_publisher"
+        credential_url = "https://example.com/?access_token=sensitive-credential"
+        for operation in (
+            lambda: _refresh_x_oauth_token(_x_config()),
+            lambda: XHttpApi(_x_config()).create_post("text", []),
+        ):
+            for error in (
+                HTTPError(
+                    credential_url,
+                    400,
+                    "sensitive-credential",
+                    Message(),
+                    io.BytesIO(
+                        b'{"error_description":"sensitive-credential client-secret"}'
+                    ),
+                ),
+                URLError(credential_url),
+            ):
+                with self.subTest(
+                    operation=operation, error=type(error).__name__
+                ), patch(
+                    f"{module}.urllib_request.urlopen", side_effect=error
+                ), self.assertLogs(
+                    module, level="WARNING"
+                ) as captured:
+                    try:
+                        operation()
+                    except XPublishingError:
+                        logging.getLogger(module).warning(
+                            "X publishing failed", exc_info=True
+                        )
+                    else:
+                        self.fail("Expected a safe X error")
+                output = " ".join(captured.output)
+                self.assertNotIn("sensitive-credential", output)
+                self.assertNotIn("client-secret", output)
+
+    def test_secret_read_and_write_errors_do_not_expose_values(self):
+        for operation in ("get_secret_value", "put_secret_value"):
+            with self.subTest(operation=operation):
+                client = RecordingSecretsManagerClient(
+                    {"META_ACCESS_TOKEN": "keep-instagram"}
+                )
+                with patch.object(
+                    client,
+                    operation,
+                    side_effect=RuntimeError("sensitive-secret-contents"),
+                ), self.assertLogs(__name__, level="WARNING") as captured:
+                    try:
+                        _update_x_tokens_in_secret(
+                            client=client,
+                            secret_id="ai-editorial-team/prod",
+                            access_token="new-access",
+                            refresh_token="new-refresh",
+                        )
+                    except XTokenPersistenceError:
+                        logging.getLogger(__name__).warning(
+                            "X secret operation failed", exc_info=True
+                        )
+                    else:
+                        self.fail("Expected a safe persistence error")
+                self.assertNotIn("sensitive-secret-contents", " ".join(captured.output))
+                self.assertEqual(
+                    client.secret_payload, {"META_ACCESS_TOKEN": "keep-instagram"}
+                )
 
     def test_factory_keeps_existing_refresh_token_when_x_does_not_rotate_it(self):
         persisted = {}
@@ -296,6 +455,7 @@ class XPublishingTests(unittest.TestCase):
         self.assertEqual(persisted["secret_id"], "ai-editorial-team/prod")
         self.assertEqual(persisted["access_token"], "fresh-access-token")
         self.assertEqual(persisted["refresh_token"], "current-refresh-token")
+        assert isinstance(publisher.api, XHttpApi)
         self.assertEqual(
             publisher.api.config.user_access_token,
             "fresh-access-token",

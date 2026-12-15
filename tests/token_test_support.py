@@ -29,13 +29,19 @@ class VersionedSecretsManagerClient:
         self,
         SecretId: str,
         SecretString: str,
-        ClientRequestToken: str,
-        VersionStages: list[str],
+        ClientRequestToken: str | None = None,
+        VersionStages: list[str] | None = None,
     ) -> dict[str, str]:
         self.put_calls.append({"SecretId": SecretId, "SecretString": SecretString})
+        ClientRequestToken = (
+            ClientRequestToken or f"direct-version-{len(self.put_calls)}"
+        )
         self.versions[ClientRequestToken] = json.loads(SecretString)
-        for stage in VersionStages:
-            self.labels[stage] = ClientRequestToken
+        if VersionStages is None:
+            self.current = ClientRequestToken
+        else:
+            for stage in VersionStages:
+                self.labels[stage] = ClientRequestToken
         return {"VersionId": ClientRequestToken}
 
     def update_secret_version_stage(

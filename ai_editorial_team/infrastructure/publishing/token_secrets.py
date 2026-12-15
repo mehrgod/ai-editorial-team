@@ -1,4 +1,4 @@
-"""Read and merge token values without replacing concurrent secret updates."""
+"""Version-checked token storage used by Instagram publishing."""
 
 import json
 import logging
@@ -42,7 +42,9 @@ def update_secret_values(
 
     Retry a concurrent change to unrelated fields. If the expected token fields
     changed, return the winner instead of overwriting a newer token.
-    All writers to this secret must use the same version-checked mechanism.
+    This protects this writer's promotion. X uses a direct read/merge/write and
+    can still overwrite a concurrent Instagram change after taking its snapshot.
+    Neither this helper nor a version check serializes external OAuth refreshes.
     """
     for _ in range(3):
         payload, previous_version = _read_snapshot(client, secret_id)
