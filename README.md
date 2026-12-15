@@ -81,13 +81,49 @@ AWS_SECRET_ACCESS_KEY=
 Optional publishing configuration:
 
 ```dotenv
-META_ACCESS_TOKEN=
+META_TOKEN_SOURCE=secrets_manager
 INSTAGRAM_PROFESSIONAL_ACCOUNT_ID=
 GRAPH_API_VERSION=v24.0
 
 X_CLIENT_ID=
 X_CLIENT_SECRET=
 ```
+
+Instagram reads `META_ACCESS_TOKEN` and `META_TOKEN_REFRESHED_AT` directly from
+the existing AWS Secrets Manager JSON secret `ai-editorial-team/prod` on each
+workflow execution. Before enabling automatic refresh, store the replacement
+**long-lived Instagram Login token** and its actual generation time, for example
+`2026-12-14T12:00:00+00:00`. Do not use the deployment time or guess the timestamp.
+If its generation time is unknown, generate a replacement token first. Missing,
+invalid, future, or non-UTC timestamps stop Instagram publishing with a safe error.
+
+The publisher refreshes tokens at 30 days using the
+[Instagram Login refresh endpoint](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/business-login#refresh-a-long-lived-token).
+It validates the returned token and long-lived `expires_in`, persists both token
+fields, and immediately uses the refreshed token without changing environment
+variables. A temporary refresh failure leaves the secret unchanged and retries
+next execution; the old token may still be used before day 59. Near expiry,
+publishing is skipped after a failed refresh, since Meta's TTL is slightly less
+than 60 days. Expired or revoked tokens require manual reauthorization. A failed
+secret update stops Instagram publishing. X is still attempted independently.
+
+Instagram and X merge only their own token fields and conditionally promote a
+new secret version. Concurrent changes are re-read and merged, preserving the
+other platform's credentials and unrelated settings. Other automated writers to
+this shared secret must also use version-checked updates. The workflow's ECS
+**task role** needs `secretsmanager:GetSecretValue`, `secretsmanager:PutSecretValue`,
+and [`secretsmanager:UpdateSecretVersionStage`](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_UpdateSecretVersionStage.html)
+for this secret; ECS execution-role permission for secret injection alone is
+insufficient. Customer-managed KMS encryption additionally requires the existing
+key's decrypt/data-key permissions. No infrastructure or IAM policies are changed
+by this implementation.
+
+Local development can use the same Secrets Manager flow with a local AWS profile.
+For manual local publishing without token storage, set
+`META_TOKEN_SOURCE=environment`, `META_ACCESS_TOKEN`, and `META_TOKEN_REFRESHED_AT`
+in `.env`. This local mode validates the token's age but does not automatically
+refresh or persist it. ECS rejects environment-token mode; production always uses
+Secrets Manager. No additional Python dependencies are needed.
 
 See [Operations](doc/Operations.md) for the full environment variable guide, X OAuth bootstrap flow, and common failure modes.
 

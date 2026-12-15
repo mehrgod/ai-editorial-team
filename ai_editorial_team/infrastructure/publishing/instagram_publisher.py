@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import os
@@ -15,10 +16,21 @@ from ai_editorial_team.domain.models import (
     PublicationResult,
 )
 from ai_editorial_team.domain.ports import SocialPublisher
+from ai_editorial_team.infrastructure.publishing.token_secrets import (
+    TOKEN_SECRET_NAME,
+    TokenSecretError,
+    read_secret_values,
+    update_secret_values,
+)
 
 
 DEFAULT_GRAPH_API_VERSION = "v24.0"
 GRAPH_API_BASE_URL = "https://graph.instagram.com"
+TOKEN_REFRESH_URL = f"{GRAPH_API_BASE_URL}/refresh_access_token"
+TOKEN_REFRESH_AGE = timedelta(days=30)
+TOKEN_LIFETIME = timedelta(days=60)
+# Do not fall back near nominal expiry: Meta's TTL is slightly below 60 days.
+TOKEN_SAFE_LIFETIME = timedelta(days=59)
 CONTAINER_READY_STATUS = "FINISHED"
 CONTAINER_TERMINAL_FAILURE_STATUSES = {"ERROR", "EXPIRED"}
 CONTAINER_STATUS_ATTEMPTS = 26
@@ -43,6 +55,14 @@ class InstagramAuthenticationError(InstagramPublishingError):
     """Raised when Meta rejects the access token or account access."""
 
 
+class InstagramTokenRefreshError(InstagramPublishingError):
+    """Raised when a token refresh cannot be validated."""
+
+
+class InstagramTokenPersistenceError(InstagramPublishingError):
+    """Raised when the production token cannot be read or safely persisted."""
+
+
 class InstagramMediaContainerError(InstagramPublishingError):
     """Raised when media container creation fails."""
 
@@ -60,6 +80,8 @@ class InstagramPublishingConfig:
     instagram_professional_account_id: str
     meta_access_token: str
     graph_api_version: str = DEFAULT_GRAPH_API_VERSION
+    meta_token_refreshed_at: str = ""
+    token_source: str = "secrets_manager"
 
     @classmethod
     def from_env(cls) -> "InstagramPublishingConfig":
@@ -68,7 +90,23 @@ class InstagramPublishingConfig:
         instagram_professional_account_id = os.environ.get(
             "INSTAGRAM_PROFESSIONAL_ACCOUNT_ID"
         )
-        meta_access_token = os.environ.get("META_ACCESS_TOKEN")
+        meta_access_token = os.environ.get("META_ACCESS_TOKEN", "")
+        token_source = os.environ.get("META_TOKEN_SOURCE", "secrets_manager")
+        if token_source not in {"secrets_manager", "environment"}:
+            raise InstagramPublishingConfigurationError(
+                "META_TOKEN_SOURCE must be secrets_manager or environment."
+            )
+        if token_source == "environment" and any(
+            os.environ.get(name)
+            for name in (
+                "AWS_EXECUTION_ENV",
+                "ECS_CONTAINER_METADATA_URI",
+                "ECS_CONTAINER_METADATA_URI_V4",
+            )
+        ):
+            raise InstagramPublishingConfigurationError(
+                "ECS Instagram publishing must use Secrets Manager."
+            )
         graph_api_version = (
             os.environ.get("GRAPH_API_VERSION") or DEFAULT_GRAPH_API_VERSION
         )
@@ -76,8 +114,14 @@ class InstagramPublishingConfig:
         missing = [
             name
             for name, value in [
-                ("INSTAGRAM_PROFESSIONAL_ACCOUNT_ID", instagram_professional_account_id),
-                ("META_ACCESS_TOKEN", meta_access_token),
+                (
+                    "INSTAGRAM_PROFESSIONAL_ACCOUNT_ID",
+                    instagram_professional_account_id,
+                ),
+                (
+                    "META_ACCESS_TOKEN",
+                    meta_access_token if token_source == "environment" else True,
+                ),
             ]
             if not value
         ]
@@ -88,9 +132,11 @@ class InstagramPublishingConfig:
             )
 
         return cls(
-            instagram_professional_account_id=instagram_professional_account_id,
+            instagram_professional_account_id=instagram_professional_account_id or "",
             meta_access_token=meta_access_token,
             graph_api_version=graph_api_version,
+            meta_token_refreshed_at=os.environ.get("META_TOKEN_REFRESHED_AT", ""),
+            token_source=token_source,
         )
 
 
@@ -230,11 +276,11 @@ class MetaInstagramGraphApi:
             with urllib_request.urlopen(request, timeout=30) as response:
                 raw_body = response.read().decode("utf-8")
         except urllib_error.HTTPError as exc:
-            raise self._error_from_http_error(exc) from exc
-        except urllib_error.URLError as exc:
+            raise self._error_from_http_error(exc) from None
+        except urllib_error.URLError:
             raise InstagramPublishingError(
-                f"Instagram Graph API request failed: {exc.reason}"
-            ) from exc
+                "Instagram Graph API request failed."
+            ) from None
 
         try:
             return json.loads(raw_body)
@@ -247,15 +293,22 @@ class MetaInstagramGraphApi:
         self, exc: urllib_error.HTTPError
     ) -> InstagramPublishingError:
         body = exc.read().decode("utf-8") if exc.fp else ""
-        message = _extract_meta_error_message(body) or exc.reason
+        message = _extract_meta_error_message(body) or ""
 
-        if exc.code in (401, 403) or _is_meta_authentication_error(message):
+        if (
+            exc.code in (401, 403)
+            or _is_meta_authentication_error(message)
+            or _meta_error_code(body) == 190
+        ):
             return InstagramAuthenticationError(
-                f"Instagram authentication failed: {message}"
+                "Error validating access token or Instagram account access; "
+                "manual reauthorization is required."
             )
 
+        if MEDIA_ID_NOT_AVAILABLE_MESSAGE in message:
+            return InstagramPublishingError(MEDIA_ID_NOT_AVAILABLE_MESSAGE)
         return InstagramPublishingError(
-            f"Instagram Graph API request failed ({exc.code}): {message}"
+            f"Instagram Graph API request failed (HTTP {exc.code})."
         )
 
 
@@ -424,6 +477,8 @@ def _extract_meta_error_message(body: str) -> str | None:
     except json.JSONDecodeError:
         return body
 
+    if not isinstance(payload, dict):
+        return None
     error = payload.get("error")
     if isinstance(error, dict):
         message = error.get("message")
@@ -438,6 +493,173 @@ def _extract_meta_error_message(body: str) -> str | None:
 
 def create_instagram_publisher_from_env() -> InstagramPublisher:
     config = InstagramPublishingConfig.from_env()
+    if config.token_source == "environment":
+        # Explicit local-only mode; never write credentials back to .env.
+        values = {
+            "META_ACCESS_TOKEN": config.meta_access_token,
+            "META_TOKEN_REFRESHED_AT": config.meta_token_refreshed_at,
+        }
+        _validate_stored_token(values, datetime.now(timezone.utc))
+        logger.warning(
+            "Instagram uses a local environment token; automatic refresh requires Secrets Manager."
+        )
+    else:
+        try:
+            import boto3
+
+            client = boto3.client("secretsmanager")
+            token = _prepare_instagram_token(client=client)
+        except TokenSecretError:
+            raise InstagramTokenPersistenceError(
+                "Could not read or persist the Instagram token in Secrets Manager."
+            ) from None
+        except InstagramPublishingError:
+            raise
+        except Exception:
+            raise InstagramTokenPersistenceError(
+                "Could not initialize Instagram token storage."
+            ) from None
+        config = replace(config, meta_access_token=token)
     return InstagramPublisher(
         api=MetaInstagramGraphApi(config),
     )
+
+
+def _validate_stored_token(
+    values: dict[str, Any], now: datetime
+) -> tuple[str, datetime]:
+    token = values.get("META_ACCESS_TOKEN")
+    if not isinstance(token, str) or not token.strip() or token != token.strip():
+        raise InstagramPublishingConfigurationError(
+            "META_ACCESS_TOKEN must contain a nonempty long-lived Instagram Login token."
+        )
+    timestamp = values.get("META_TOKEN_REFRESHED_AT")
+    try:
+        if not isinstance(timestamp, str):
+            raise ValueError
+        issued_at = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        if issued_at.tzinfo is None or issued_at.utcoffset() != timedelta(0):
+            raise ValueError
+        if issued_at > now:
+            raise ValueError
+    except ValueError:
+        raise InstagramPublishingConfigurationError(
+            "META_TOKEN_REFRESHED_AT is missing or invalid. Set it to the token's "
+            "actual generation time in UTC ISO 8601 format; if unknown, manual "
+            "reauthorization is required."
+        ) from None
+    if now - issued_at >= TOKEN_LIFETIME:
+        raise InstagramAuthenticationError(
+            "Instagram token has expired; manual reauthorization is required."
+        )
+    return token, issued_at
+
+
+def _prepare_instagram_token(*, client: Any, now: datetime | None = None) -> str:
+    """Preflight the daily publisher using AWSCURRENT, never the ECS token snapshot."""
+    checked_at = now or datetime.now(timezone.utc)
+    values = read_secret_values(client, TOKEN_SECRET_NAME)
+    token, issued_at = _validate_stored_token(values, checked_at)
+    if checked_at - issued_at < TOKEN_REFRESH_AGE:
+        return token
+    try:
+        refreshed_token = _refresh_instagram_token(token)
+    except InstagramTokenRefreshError:
+        # A failed attempt does not advance the timestamp, so the next run retries.
+        # Revoked/expired authentication errors are deliberately not caught here.
+        fallback_time = now or datetime.now(timezone.utc)
+        _validate_stored_token(values, fallback_time)
+        if fallback_time - issued_at >= TOKEN_SAFE_LIFETIME:
+            raise InstagramTokenRefreshError(
+                "Instagram refresh failed near token expiry; publishing skipped. "
+                "Retry refresh or manually reauthorize."
+            ) from None
+        logger.warning(
+            "Instagram token refresh failed; using the existing token within its "
+            "safe lifetime. Refresh will be retried next execution."
+        )
+        return token
+
+    refreshed_at = now or datetime.now(timezone.utc)
+    updated = update_secret_values(
+        client,
+        TOKEN_SECRET_NAME,
+        {
+            "META_ACCESS_TOKEN": refreshed_token,
+            "META_TOKEN_REFRESHED_AT": refreshed_at.isoformat(),
+        },
+        expected_values={
+            "META_ACCESS_TOKEN": token,
+            "META_TOKEN_REFRESHED_AT": values.get("META_TOKEN_REFRESHED_AT"),
+        },
+    )
+    # Another Instagram worker may have refreshed first; use its current token.
+    current_time = now or datetime.now(timezone.utc)
+    current_token, current_issued_at = _validate_stored_token(updated, current_time)
+    if current_time - current_issued_at >= TOKEN_REFRESH_AGE:
+        raise InstagramTokenPersistenceError(
+            "Instagram token changed concurrently; retry next execution."
+        )
+    return current_token
+
+
+def _refresh_instagram_token(token: str) -> str:
+    query = urllib_parse.urlencode(
+        {"grant_type": "ig_refresh_token", "access_token": token}
+    )
+    request = urllib_request.Request(
+        f"{TOKEN_REFRESH_URL}?{query}",
+        headers={"User-Agent": "AI Editorial Team"},
+        method="GET",
+    )
+    try:
+        with urllib_request.urlopen(request, timeout=30) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib_error.HTTPError as exc:
+        # Never propagate URLs, provider messages, response bodies or exception
+        # chains: all can contain the token sent in this endpoint's query string.
+        body = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
+        if (
+            exc.code in {401, 403}
+            or _is_meta_authentication_error(_extract_meta_error_message(body) or "")
+            or _meta_error_code(body) == 190
+        ):
+            raise InstagramAuthenticationError(
+                "Instagram rejected the access token; manual reauthorization is required."
+            ) from None
+        raise InstagramTokenRefreshError(
+            "Instagram token refresh request failed."
+        ) from None
+    except (urllib_error.URLError, TimeoutError, OSError, ValueError):
+        raise InstagramTokenRefreshError(
+            "Instagram token refresh request failed."
+        ) from None
+
+    if not isinstance(payload, dict):
+        raise InstagramTokenRefreshError(
+            "Instagram token refresh returned an invalid response."
+        )
+    access_token = payload.get("access_token")
+    expires_in = payload.get("expires_in")
+    if (
+        not isinstance(access_token, str)
+        or not access_token.strip()
+        or access_token != access_token.strip()
+        or type(expires_in) is not int
+        # A shorter TTL cannot be managed safely by the 30-day refresh policy.
+        or expires_in < TOKEN_SAFE_LIFETIME.total_seconds()
+    ):
+        raise InstagramTokenRefreshError(
+            "Instagram token refresh returned an invalid token or expires_in."
+        )
+    return access_token
+
+
+def _meta_error_code(body: str) -> int | None:
+    try:
+        payload = json.loads(body)
+        error = payload.get("error") if isinstance(payload, dict) else None
+        code = error.get("code") if isinstance(error, dict) else None
+        return code if isinstance(code, int) else None
+    except ValueError:
+        return None

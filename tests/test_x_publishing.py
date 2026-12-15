@@ -5,6 +5,8 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib import parse as urllib_parse
 
+from token_test_support import VersionedSecretsManagerClient
+
 from ai_editorial_team.domain.ports import SocialPublisher
 from ai_editorial_team.infrastructure.publishing.x_publisher import (
     XMediaUploadError,
@@ -21,8 +23,8 @@ from ai_editorial_team.infrastructure.publishing.x_publisher import (
 
 class FakeXApi:
     def __init__(self) -> None:
-        self.upload_calls = []
-        self.create_calls = []
+        self.upload_calls: list[str] = []
+        self.create_calls: list[dict] = []
 
     def upload_media(self, local_file_path: str) -> str:
         self.upload_calls.append(local_file_path)
@@ -60,20 +62,7 @@ class FakeTokenResponse:
         return json_dumps(self._payload).encode("utf-8")
 
 
-class RecordingSecretsManagerClient:
-    def __init__(self, secret_payload: dict) -> None:
-        self.secret_payload = secret_payload
-        self.get_calls = []
-        self.put_calls = []
-
-    def get_secret_value(self, SecretId: str) -> dict:
-        self.get_calls.append(SecretId)
-        return {"SecretString": json_dumps(self.secret_payload)}
-
-    def put_secret_value(self, SecretId: str, SecretString: str) -> None:
-        self.put_calls.append(
-            {"SecretId": SecretId, "SecretString": SecretString}
-        )
+RecordingSecretsManagerClient = VersionedSecretsManagerClient
 
 
 class XPublishingTests(unittest.TestCase):
@@ -183,13 +172,13 @@ class XPublishingTests(unittest.TestCase):
 
         self.assertEqual(result.access_token, "fresh-access-token")
         self.assertEqual(result.refresh_token, "rotated-refresh-token")
-        request_body = urllib_parse.parse_qs(
-            captured["request"].data.decode("utf-8")
-        )
+        request_body = urllib_parse.parse_qs(captured["request"].data.decode("utf-8"))
         self.assertEqual(request_body["grant_type"], ["refresh_token"])
         self.assertEqual(request_body["refresh_token"], ["old-refresh-token"])
         self.assertEqual(request_body["client_id"], ["client-id"])
-        self.assertTrue(captured["request"].get_header("Authorization").startswith("Basic "))
+        self.assertTrue(
+            captured["request"].get_header("Authorization").startswith("Basic ")
+        )
 
     def test_secret_update_preserves_unrelated_keys(self):
         client = RecordingSecretsManagerClient(
@@ -231,6 +220,27 @@ class XPublishingTests(unittest.TestCase):
         self.assertEqual(client.get_calls, ["ai-editorial-team/prod"])
         self.assertEqual(tokens.access_token, "current-access-token")
         self.assertEqual(tokens.refresh_token, "current-refresh-token")
+
+    def test_x_update_preserves_a_concurrent_instagram_refresh(self):
+        client = RecordingSecretsManagerClient({"META_ACCESS_TOKEN": "old-instagram"})
+        client.before_promote = lambda: client.concurrent_update(
+            {
+                "META_ACCESS_TOKEN": "new-instagram",
+                "META_TOKEN_REFRESHED_AT": "new-time",
+            }
+        )
+
+        _update_x_tokens_in_secret(
+            client=client,
+            secret_id="ai-editorial-team/prod",
+            access_token="fresh-access-token",
+            refresh_token="rotated-refresh-token",
+        )
+
+        self.assertEqual(client.secret_payload["META_ACCESS_TOKEN"], "new-instagram")
+        self.assertEqual(client.secret_payload["META_TOKEN_REFRESHED_AT"], "new-time")
+        self.assertEqual(client.secret_payload["X_ACCESS_TOKEN"], "fresh-access-token")
+        self.assertEqual(client.labels, {})
 
     def test_factory_keeps_existing_refresh_token_when_x_does_not_rotate_it(self):
         persisted = {}

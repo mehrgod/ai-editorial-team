@@ -16,11 +16,17 @@ from ai_editorial_team.domain.models import (
     PublicationResult,
 )
 from ai_editorial_team.domain.ports import SocialPublisher
+from ai_editorial_team.infrastructure.publishing.token_secrets import (
+    TOKEN_SECRET_NAME,
+    TokenSecretError,
+    read_secret_values,
+    update_secret_values,
+)
 
 
 X_API_BASE_URL = "https://api.x.com"
 X_OAUTH_TOKEN_URL = "https://api.x.com/2/oauth2/token"
-X_SECRETS_MANAGER_SECRET_NAME = "ai-editorial-team/prod"
+X_SECRETS_MANAGER_SECRET_NAME = TOKEN_SECRET_NAME
 
 
 class XPublishingError(RuntimeError):
@@ -80,13 +86,12 @@ class XPublishingConfig:
         ]
         if missing:
             raise XPublishingConfigurationError(
-                "Missing required X publishing configuration: "
-                + ", ".join(missing)
+                "Missing required X publishing configuration: " + ", ".join(missing)
             )
 
         return cls(
-            client_id=client_id,
-            client_secret=client_secret,
+            client_id=client_id or "",
+            client_secret=client_secret or "",
         )
 
 
@@ -175,29 +180,21 @@ class XHttpApi:
         except urllib_error.HTTPError as exc:
             raise self._error_from_http_error(exc) from exc
         except urllib_error.URLError as exc:
-            raise XPublishingError(
-                f"X API request failed: {exc.reason}"
-            ) from exc
+            raise XPublishingError(f"X API request failed: {exc.reason}") from exc
 
         try:
             return json.loads(raw_body)
         except json.JSONDecodeError as exc:
             raise XPublishingError("X API returned invalid JSON.") from exc
 
-    def _error_from_http_error(
-        self, exc: urllib_error.HTTPError
-    ) -> XPublishingError:
+    def _error_from_http_error(self, exc: urllib_error.HTTPError) -> XPublishingError:
         body = exc.read().decode("utf-8") if exc.fp else ""
         message = _extract_x_error_message(body) or exc.reason
 
         if exc.code in (401, 403):
-            return XAuthenticationError(
-                f"X authentication failed: {message}"
-            )
+            return XAuthenticationError(f"X authentication failed: {message}")
 
-        return XPostCreationError(
-            f"X post creation failed ({exc.code}): {message}"
-        )
+        return XPostCreationError(f"X post creation failed ({exc.code}): {message}")
 
 
 @dataclass(frozen=True)
@@ -226,8 +223,7 @@ class XPublisher(SocialPublisher):
 
         try:
             media_ids = [
-                self.api.upload_media(image_path)
-                for image_path in image_paths
+                self.api.upload_media(image_path) for image_path in image_paths
             ]
         except XAuthenticationError:
             raise
@@ -331,8 +327,8 @@ def _refresh_x_oauth_token(config: XPublishingConfig) -> XTokenRefreshResult:
         with urllib_request.urlopen(request, timeout=30) as response:
             raw_body = response.read().decode("utf-8")
     except urllib_error.HTTPError as exc:
-        body = exc.read().decode("utf-8") if exc.fp else ""
-        message = _extract_x_error_message(body) or exc.reason
+        error_body = exc.read().decode("utf-8") if exc.fp else ""
+        message = _extract_x_error_message(error_body) or exc.reason
         raise XTokenRefreshError(f"X OAuth token refresh failed: {message}") from exc
     except urllib_error.URLError as exc:
         raise XTokenRefreshError(
@@ -408,45 +404,22 @@ def _update_x_tokens_in_secrets_manager(
 def _update_x_tokens_in_secret(
     *, client, secret_id: str, access_token: str, refresh_token: str
 ) -> None:
-    secret_payload = _read_secret_payload(client=client, secret_id=secret_id)
-    secret_payload["X_ACCESS_TOKEN"] = access_token
-    secret_payload["X_REFRESH_TOKEN"] = refresh_token
-
     try:
-        client.put_secret_value(
-            SecretId=secret_id,
-            SecretString=json.dumps(secret_payload),
+        update_secret_values(
+            client,
+            secret_id,
+            {"X_ACCESS_TOKEN": access_token, "X_REFRESH_TOKEN": refresh_token},
         )
-    except Exception as exc:
+    except TokenSecretError:
         raise XTokenPersistenceError(
-            f"Could not update X tokens in Secrets Manager secret {secret_id}: {exc}"
-        ) from exc
+            "Could not update X tokens in Secrets Manager."
+        ) from None
 
 
 def _read_secret_payload(*, client, secret_id: str) -> dict:
     try:
-        response = client.get_secret_value(SecretId=secret_id)
-    except Exception as exc:
+        return read_secret_values(client, secret_id)
+    except TokenSecretError:
         raise XTokenPersistenceError(
-            f"Could not read Secrets Manager secret {secret_id}: {exc}"
-        ) from exc
-
-    secret_string = response.get("SecretString")
-    if not secret_string:
-        raise XTokenPersistenceError(
-            f"Secrets Manager secret {secret_id} does not contain a JSON string."
-        )
-
-    try:
-        secret_payload = json.loads(secret_string)
-    except json.JSONDecodeError as exc:
-        raise XTokenPersistenceError(
-            f"Secrets Manager secret {secret_id} does not contain valid JSON."
-        ) from exc
-
-    if not isinstance(secret_payload, dict):
-        raise XTokenPersistenceError(
-            f"Secrets Manager secret {secret_id} must contain a JSON object."
-        )
-
-    return secret_payload
+            "Could not read X tokens from Secrets Manager."
+        ) from None
