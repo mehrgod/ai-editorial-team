@@ -236,21 +236,21 @@ def _has_pending_run_now_request(request_id: int, processed_id: int) -> bool:
 
 def _render_last_run(latest_run, stories, publications_by_platform) -> None:
     st.header("Last Run")
-    columns = st.columns(6)
-    columns[0].metric("Status", _display_status(latest_run["status"]))
-    columns[1].metric("Started", _format_datetime(latest_run["started_at"]))
-    columns[2].metric(
-        "Duration",
-        _format_duration(latest_run["duration_seconds"]),
-    )
-    columns[3].metric("Stories", len(stories))
-    columns[4].metric(
-        "Instagram",
-        _publication_status(publications_by_platform.get("instagram")),
-    )
-    columns[5].metric(
-        "X",
-        _publication_status(publications_by_platform.get("x")),
+    st.dataframe(
+        [
+            {
+                "Status": _display_status(latest_run["status"]),
+                "Started": _format_datetime(latest_run["started_at"]),
+                "Duration": _format_duration(latest_run["duration_seconds"]),
+                "Stories": len(stories),
+                "Instagram": _publication_status(
+                    publications_by_platform.get("instagram")
+                ),
+                "X": _publication_status(publications_by_platform.get("x")),
+            }
+        ],
+        hide_index=True,
+        alt="Last run summary",
     )
 
 

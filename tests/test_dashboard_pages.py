@@ -302,9 +302,22 @@ class DashboardPagesTests(unittest.TestCase):
                 "Workflow Controls",
             ],
         )
-        self.assertEqual(len(app.metric), 6)
+        self.assertFalse(app.metric)
         self.assertEqual(len(app.expander), 4)
-        self.assertEqual(len(app.dataframe), 1)
+        self.assertEqual(len(app.dataframe), 2)
+        self.assertEqual(
+            app.dataframe[0].value.to_dict("records"),
+            [
+                {
+                    "Status": "Success",
+                    "Started": "2026-11-10 13:00:00 EST",
+                    "Duration": "12.00 s",
+                    "Stories": 4,
+                    "Instagram": "Published",
+                    "X": "Failed",
+                }
+            ],
+        )
         self.assertEqual(
             app.button(key="schedule_state_button").label, "Disable Schedule"
         )
