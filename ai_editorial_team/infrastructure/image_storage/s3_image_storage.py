@@ -5,8 +5,6 @@ from pathlib import Path
 from typing import Callable, Protocol
 from uuid import uuid4
 
-from dotenv import load_dotenv
-
 from ai_editorial_team.domain.models import StoredImage
 from ai_editorial_team.domain.ports import ImageStorage
 
@@ -40,8 +38,6 @@ class S3ImageStorageConfig:
 
     @classmethod
     def from_env(cls) -> "S3ImageStorageConfig":
-        load_dotenv()
-
         aws_region = os.environ.get("AWS_REGION")
         bucket_name = os.environ.get("S3_BUCKET_NAME")
 
@@ -53,10 +49,9 @@ class S3ImageStorageConfig:
             ]
             if not value
         ]
-        if missing:
+        if not aws_region or not bucket_name:
             raise S3ImageStorageConfigurationError(
-                "Missing required S3 image storage configuration: "
-                + ", ".join(missing)
+                "Missing required S3 image storage configuration: " + ", ".join(missing)
             )
 
         return cls(
@@ -123,8 +118,7 @@ class S3ImageStorage(ImageStorage):
     def _object_key(self, image_path: Path) -> str:
         extension = image_path.suffix or ".png"
         return (
-            f"{self.key_prefix}/{self.timestamp_factory()}_"
-            f"{uuid4().hex}{extension}"
+            f"{self.key_prefix}/{self.timestamp_factory()}_" f"{uuid4().hex}{extension}"
         )
 
 

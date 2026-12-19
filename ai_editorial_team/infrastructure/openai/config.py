@@ -1,9 +1,6 @@
 from dataclasses import dataclass
 import os
 
-from dotenv import load_dotenv
-
-
 DEFAULT_OPENAI_MODEL = "gpt-5.5"
 DEFAULT_OPENAI_IMAGE_MODEL = "gpt-image-1"
 
@@ -24,7 +21,6 @@ class OpenAIConfig:
 
     @classmethod
     def from_env(cls) -> "OpenAIConfig":
-        load_dotenv()
         api_key = os.environ.get("OPENAI_API_KEY")
         if not api_key:
             raise OpenAIConfigurationError(
@@ -36,7 +32,6 @@ class OpenAIConfig:
             api_key=api_key,
             model=os.environ.get("OPENAI_MODEL") or DEFAULT_OPENAI_MODEL,
             image_model=(
-                os.environ.get("OPENAI_IMAGE_MODEL")
-                or DEFAULT_OPENAI_IMAGE_MODEL
+                os.environ.get("OPENAI_IMAGE_MODEL") or DEFAULT_OPENAI_IMAGE_MODEL
             ),
         )

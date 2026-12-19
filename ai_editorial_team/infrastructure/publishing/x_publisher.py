@@ -9,8 +9,6 @@ from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 
-from dotenv import load_dotenv
-
 from ai_editorial_team.domain.models import (
     PublicationRequest,
     PublicationResult,
@@ -65,8 +63,6 @@ class XPublishingConfig:
 
     @classmethod
     def from_env(cls) -> "XPublishingConfig":
-        load_dotenv()
-
         client_id = os.environ.get("X_CLIENT_ID")
         client_secret = os.environ.get("X_CLIENT_SECRET")
 

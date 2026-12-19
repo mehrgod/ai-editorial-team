@@ -314,7 +314,7 @@ class XPublishingTests(unittest.TestCase):
                 "X_REFRESH_TOKEN": "stale-environment",
             },
             clear=True,
-        ), patch(f"{module}.load_dotenv"), patch(
+        ), patch(
             f"{module}._read_x_tokens_from_secrets_manager",
             return_value=XStoredTokens("current-access", "current-refresh"),
         ), patch(

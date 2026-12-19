@@ -9,6 +9,8 @@ Required:
 - Python 3.10 or newer
 - OpenAI API key
 - AWS credentials
+- AWS Secrets Manager read access to `ai-editorial-team/prod`
+- Workflow database connection URL
 - S3 bucket name and region
 - Network access to RSS feeds, OpenAI, S3, and any enabled publishing APIs
 
@@ -16,12 +18,23 @@ Optional:
 
 - Instagram professional account and Meta access token
 - X OAuth client credentials
-- AWS Secrets Manager secret containing X user tokens
+- X user tokens in the shared AWS Secrets Manager secret
 - LangSmith tracing configuration
 
-## Environment Variables
+## Workflow Secret Settings
 
-The application loads environment values with `python-dotenv`, so local development can use a `.env` file.
+`python main.py` reads application settings from the JSON secret
+`ai-editorial-team/prod`, before initializing workflow clients. It does not load
+`.env`. The setting names shown below belong in that secret as string values.
+Required settings are `OPENAI_API_KEY`, `DATABASE_URL`, `AWS_REGION`, and
+`S3_BUCKET_NAME`. Optional settings use adapter defaults when omitted.
+
+AWS authentication for the initial read comes from your configured AWS profile,
+exported credentials, or ECS task role. Configure its region with the profile or
+`AWS_DEFAULT_REGION`; these bootstrap settings are not loaded from the secret.
+The dashboard retains its existing configuration sources. Standalone X OAuth
+helpers read the client pair from the same secret in `us-east-1`. See the README
+for the startup behavior and supported tracing settings.
 
 ### OpenAI
 
@@ -39,12 +52,14 @@ OPENAI_IMAGE_MODEL=gpt-image-1
 
 ```dotenv
 AWS_REGION=us-east-1
-AWS_ACCESS_KEY_ID=
-AWS_SECRET_ACCESS_KEY=
 S3_BUCKET_NAME=
 ```
 
 `AWS_REGION` and `S3_BUCKET_NAME` are required by the S3 image storage adapter. AWS credentials can be supplied through environment variables, an AWS profile, ECS task role, or another standard boto3 credential source.
+
+Bootstrap `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and optional
+`AWS_SESSION_TOKEN` belong in the standard AWS environment/profile configuration,
+not in the application secret as a way to authenticate its initial read.
 
 The configured identity needs permission to:
 
@@ -80,7 +95,9 @@ X_ACCESS_TOKEN=
 X_REFRESH_TOKEN=
 ```
 
-`X_CLIENT_ID` and `X_CLIENT_SECRET` are read from the environment. Current user access and refresh tokens are read from AWS Secrets Manager in production code, not directly from `.env`.
+Startup loads `X_CLIENT_ID` and `X_CLIENT_SECRET` from the shared secret into the
+adapter's environment. Current user access and refresh tokens are read directly
+from AWS Secrets Manager by the publisher, including during local workflow runs.
 
 The default secret name is:
 
@@ -109,13 +126,25 @@ python scripts/x_oauth_helper.py
 
 The helper:
 
-1. Reads `X_CLIENT_ID` and `X_CLIENT_SECRET`.
-2. Prints an authorization URL.
+1. Reads `X_CLIENT_ID` and `X_CLIENT_SECRET` from `ai-editorial-team/prod` in
+   `us-east-1`, using the default boto3 credential chain. No `.env` is needed.
+2. Opens the authorization URL in your browser without printing credentials.
 3. Waits for a callback at `http://127.0.0.1:8000/callback`.
 4. Exchanges the authorization code for tokens.
-5. Prints the access token, refresh token, and expiration.
+5. Saves the token pair to a gitignored `output/x-oauth-tokens-*.json` file with
+   owner-only permissions (`0600`). Tokens are never printed.
 
-Store the printed tokens in the configured AWS Secrets Manager secret. The runtime publisher refreshes them before posting and persists the refreshed values.
+The helper never writes to Secrets Manager. Transfer the saved token pair manually
+when ready, preserving all unrelated secret values. The runtime publisher refreshes
+them before posting and persists the refreshed values. Configure the workflow's
+AWS profile or `AWS_DEFAULT_REGION` for `us-east-1` to use the same secret.
+
+The temporary local regeneration script uses the same credential loader and scopes,
+with its existing callback at `http://127.0.0.1:8080/callback`:
+
+```bash
+.venv311/bin/python output/x_oauth_regenerate.py
+```
 
 ## LangSmith
 

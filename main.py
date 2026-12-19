@@ -15,6 +15,17 @@ def main() -> None:
             f"{required_version}+. Current interpreter: Python {current_version}."
         )
 
+    # Load before importing workflow/SDK modules, including tracing libraries.
+    from ai_editorial_team.infrastructure.aws.workflow_config import (
+        WorkflowConfigurationError,
+        load_workflow_configuration,
+    )
+
+    try:
+        load_workflow_configuration()
+    except WorkflowConfigurationError as exc:
+        raise SystemExit(f"Error: {exc}") from None
+
     from ai_editorial_team.application.workflow import (
         EditorialWorkflow,
         UnavailablePublisher,

@@ -9,8 +9,6 @@ from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 
-from dotenv import load_dotenv
-
 from ai_editorial_team.domain.models import (
     PublicationRequest,
     PublicationResult,
@@ -85,8 +83,6 @@ class InstagramPublishingConfig:
 
     @classmethod
     def from_env(cls) -> "InstagramPublishingConfig":
-        load_dotenv()
-
         instagram_professional_account_id = os.environ.get(
             "INSTAGRAM_PROFESSIONAL_ACCOUNT_ID"
         )

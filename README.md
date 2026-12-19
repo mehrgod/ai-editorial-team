@@ -56,37 +56,38 @@ pip install -r requirements.txt
 
 ## Configuration
 
-Create a local `.env` file from the example:
+`python main.py` loads workflow configuration directly from the existing AWS
+Secrets Manager JSON secret `ai-editorial-team/prod` before initializing clients.
+It does not read `.env`. These settings are required in the secret, as strings:
+
+```json
+{
+  "OPENAI_API_KEY": "YOUR_OPENAI_API_KEY",
+  "DATABASE_URL": "YOUR_WORKFLOW_DATABASE_URL",
+  "AWS_REGION": "us-east-1",
+  "S3_BUCKET_NAME": "YOUR_BUCKET_NAME"
+}
+```
+
+Keep optional `OPENAI_MODEL`, `OPENAI_IMAGE_MODEL`,
+`INSTAGRAM_PROFESSIONAL_ACCOUNT_ID`, `GRAPH_API_VERSION`, `X_CLIENT_ID`,
+`X_CLIENT_SECRET`, and `LANGSMITH_*` settings in the same secret. Supported tracing
+settings are `LANGSMITH_TRACING`, `LANGSMITH_PROJECT`, `LANGSMITH_API_KEY`,
+`LANGSMITH_WORKSPACE_ID`, and `LANGSMITH_ENDPOINT`. The existing model defaults
+apply when optional settings are absent. The secret overrides application settings
+already present in the shell or injected by ECS; missing required values fail
+startup instead of falling back to `.env` or stale environment values.
+
+AWS authentication for the initial secret read must come from a local AWS profile,
+exported AWS credentials, or the ECS task role. Configure the Secrets Manager
+region in your profile or `AWS_DEFAULT_REGION`. Bootstrap AWS credentials and
+profile settings are never replaced with values from the application secret.
+`AWS_REGION` in the secret is the region used by the S3 adapter.
+
+For example, with an existing configured profile:
 
 ```bash
-cp .env.example .env
-```
-
-Required for the workflow to start:
-
-```dotenv
-OPENAI_API_KEY=
-OPENAI_MODEL=gpt-5.5
-AWS_REGION=us-east-1
-S3_BUCKET_NAME=
-```
-
-AWS credentials can come from environment variables, a local AWS profile, or the runtime environment:
-
-```dotenv
-AWS_ACCESS_KEY_ID=
-AWS_SECRET_ACCESS_KEY=
-```
-
-Optional publishing configuration:
-
-```dotenv
-META_TOKEN_SOURCE=secrets_manager
-INSTAGRAM_PROFESSIONAL_ACCOUNT_ID=
-GRAPH_API_VERSION=v24.0
-
-X_CLIENT_ID=
-X_CLIENT_SECRET=
+AWS_PROFILE=your-profile AWS_DEFAULT_REGION=us-east-1 python main.py
 ```
 
 Instagram reads `META_ACCESS_TOKEN` and `META_TOKEN_REFRESHED_AT` directly from
@@ -132,12 +133,15 @@ Customer-managed KMS encryption additionally requires the existing key's
 decrypt/data-key permissions. No infrastructure or IAM policies are changed by
 this implementation.
 
-Local development can use the same Secrets Manager flow with a local AWS profile.
-For manual local publishing without token storage, set
-`META_TOKEN_SOURCE=environment`, `META_ACCESS_TOKEN`, and `META_TOKEN_REFRESHED_AT`
-in `.env`. This local mode validates the token's age but does not automatically
-refresh or persist it. ECS rejects environment-token mode; production always uses
-Secrets Manager. No additional Python dependencies are needed.
+Local and ECS workflow runs both force Instagram's Secrets Manager token source.
+Rotating Instagram and X tokens are still read directly by their publishers;
+startup does not export stale token snapshots into the environment or change the
+existing token refresh/persistence behavior. No additional Python dependencies
+are needed. The dashboard keeps its separate Streamlit secrets configuration.
+Both X OAuth utilities read their client credentials from `ai-editorial-team/prod`
+in `us-east-1` using the default boto3 credential chain, without `.env`. They save
+tokens to owner-only (`0600`), gitignored local files and never update AWS secrets.
+See [X OAuth Bootstrap](doc/Operations.md#x-oauth-bootstrap) for commands and callbacks.
 
 See [Operations](doc/Operations.md) for the full environment variable guide, X OAuth bootstrap flow, and common failure modes.
 

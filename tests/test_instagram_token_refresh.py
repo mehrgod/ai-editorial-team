@@ -123,9 +123,7 @@ class InstagramTokenRefreshTests(unittest.TestCase):
                 "AWS_EXECUTION_ENV": "AWS_ECS_FARGATE",
             },
             clear=True,
-        ), patch(f"{MODULE}.load_dotenv"), patch(
-            "boto3.client", return_value=client
-        ), patch(
+        ), patch("boto3.client", return_value=client), patch(
             f"{MODULE}.datetime"
         ) as clock, patch(
             f"{MODULE}.urllib_request.urlopen", side_effect=http_response
@@ -472,9 +470,7 @@ class InstagramTokenRefreshTests(unittest.TestCase):
     def test_factory_handles_aws_failure_as_optional_publisher(self):
         with patch.dict(
             os.environ, {"INSTAGRAM_PROFESSIONAL_ACCOUNT_ID": "account"}, clear=True
-        ), patch(f"{MODULE}.load_dotenv"), patch(
-            "boto3.client", side_effect=RuntimeError("sensitive-token")
-        ):
+        ), patch("boto3.client", side_effect=RuntimeError("sensitive-token")):
             publisher = _create_optional_publisher(
                 "Instagram",
                 create_instagram_publisher_from_env,
@@ -494,9 +490,7 @@ class InstagramTokenRefreshTests(unittest.TestCase):
                 "META_ACCESS_TOKEN": "environment-token",
             },
             clear=True,
-        ), patch(f"{MODULE}.load_dotenv"), patch(
-            "boto3.client", return_value=client
-        ), self.assertRaises(
+        ), patch("boto3.client", return_value=client), self.assertRaises(
             InstagramTokenPersistenceError
         ):
             create_instagram_publisher_from_env()
@@ -511,11 +505,7 @@ class InstagramTokenRefreshTests(unittest.TestCase):
                 "META_TOKEN_REFRESHED_AT": datetime.now(timezone.utc).isoformat(),
             },
             clear=True,
-        ), patch(f"{MODULE}.load_dotenv"), patch(
-            "boto3.client"
-        ) as aws, self.assertLogs(
-            MODULE, level="WARNING"
-        ):
+        ), patch("boto3.client") as aws, self.assertLogs(MODULE, level="WARNING"):
             publisher = create_instagram_publisher_from_env()
         aws.assert_not_called()
         self.assertIsInstance(publisher.api, MetaInstagramGraphApi)
@@ -528,7 +518,7 @@ class InstagramTokenRefreshTests(unittest.TestCase):
                 "AWS_EXECUTION_ENV": "AWS_ECS_FARGATE",
             },
             clear=True,
-        ), patch(f"{MODULE}.load_dotenv"), self.assertRaisesRegex(
+        ), self.assertRaisesRegex(
             InstagramPublishingConfigurationError, "must use Secrets Manager"
         ):
             create_instagram_publisher_from_env()

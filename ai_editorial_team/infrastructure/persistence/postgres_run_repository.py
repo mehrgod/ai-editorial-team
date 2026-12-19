@@ -4,7 +4,6 @@ import os
 from typing import Callable
 from uuid import UUID, uuid4
 
-from dotenv import load_dotenv
 import psycopg
 
 from ai_editorial_team.domain.models import PublicationResult, RankedStory
@@ -28,7 +27,6 @@ class PostgresRunRepository(RunRepository):
 
     @classmethod
     def from_env(cls) -> "PostgresRunRepository":
-        load_dotenv()
         database_url = os.environ.get("DATABASE_URL")
         if not database_url:
             raise PostgresRunRepositoryConfigurationError(
