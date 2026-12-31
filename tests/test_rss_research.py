@@ -1,149 +1,261 @@
+import json
 import unittest
-from datetime import datetime, timezone
-from typing import List
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError, URLError
+import xml.etree.ElementTree as ET
 
+from ai_editorial_team.infrastructure.content.openai_story_newsworthiness_agent import (
+    OpenAIStoryNewsworthinessError,
+    StoryNewsworthinessAgent,
+    StoryNewsworthinessResponse,
+)
+from ai_editorial_team.infrastructure.research import rss_agents
 from ai_editorial_team.infrastructure.research.rss_agents import (
-    RssArticle,
-    RssResearchAgent,
-    RssResearchConfig,
+    RssFeedError,
+    create_ai_research_agent,
+    create_finance_research_agent,
+    create_sports_research_agent,
 )
 
 
-class FakeNewsworthinessAgent:
-    def __init__(
-        self,
-        accepted_headlines: set[str],
-        domain_mismatch_headlines: set[str] | None = None,
-    ) -> None:
-        self.accepted_headlines = accepted_headlines
-        self.domain_mismatch_headlines = domain_mismatch_headlines or set()
-        self.received_stories = []
-
-    def assess_story(self, story):
-        self.received_stories.append(story)
-        return {
-            "is_newsworthy": story["headline"] in self.accepted_headlines,
-            "matches_domain": story["headline"] not in self.domain_mismatch_headlines,
-            "reason": f"Assessed {story['headline']}.",
-        }
+NOW = datetime(2026, 12, 30, 18, tzinfo=timezone.utc)
+FACTORIES = (
+    create_finance_research_agent,
+    create_ai_research_agent,
+    create_sports_research_agent,
+)
 
 
-class FakeRssResearchAgent(RssResearchAgent):
-    def __init__(self, articles: List[RssArticle], **kwargs) -> None:
-        super().__init__(
-            config=RssResearchConfig(domain="Sports", feeds=[]),
-            **kwargs,
-        )
-        self._articles = articles
+def _rss(entries):
+    root = ET.Element("rss")
+    channel = ET.SubElement(root, "channel")
+    for headline, summary, published in entries:
+        item = ET.SubElement(channel, "item")
+        ET.SubElement(item, "title").text = headline
+        ET.SubElement(item, "description").text = summary
+        if published is not None:
+            ET.SubElement(item, "pubDate").text = published
+    return ET.tostring(root)
 
-    def _fetch_all_articles(self):
-        return self._articles, []
 
+class RssResearchSelectionTests(unittest.TestCase):
+    def setUp(self):
+        # Every feed request is intercepted; these tests cannot fetch live feeds.
+        self.urlopen = self.enterContext(patch.object(rss_agents, "urlopen"))
+        self.feed_bodies = {}
 
-class RssResearchNewsworthinessTests(unittest.TestCase):
-    def test_selects_first_newsworthy_article_from_recent_candidates(self):
-        articles = [
-            _article("Old real news", "Old summary", "2026-09-08T12:00:00Z"),
-            _article("Draft Guide", "Rankings and mock drafts", "2026-09-09T12:00:00Z"),
-            _article("Team signs star", "Contract announced", "2026-09-09T10:00:00Z"),
-        ]
-        newsworthiness_agent = FakeNewsworthinessAgent({"Team signs star"})
-        research_agent = FakeRssResearchAgent(
-            articles,
-            newsworthiness_agent=newsworthiness_agent,
-            max_newsworthiness_candidates=10,
-        )
+        def fetch(request, timeout):
+            body = self.feed_bodies[request.full_url]
+            if isinstance(body, Exception):
+                raise body
+            response = Mock()
+            response.__enter__ = Mock(return_value=SimpleNamespace(read=lambda: body))
+            response.__exit__ = Mock(return_value=False)
+            return response
 
-        story = research_agent.research()
+        self.urlopen.side_effect = fetch
+        self.client = Mock()
+        self.selector = StoryNewsworthinessAgent(client=self.client, model="gpt-test")
 
-        self.assertEqual(story["headline"], "Team signs star")
-        self.assertEqual(
-            [story["headline"] for story in newsworthiness_agent.received_stories],
-            ["Draft Guide", "Team signs star"],
-        )
-        self.assertIn("Selected as a newsworthy Sports article", story["reason"])
-
-    def test_rejects_newsworthy_candidate_that_does_not_match_domain(self):
-        articles = [
-            _article(
-                "U.S. senator slams SEC over LSU threat",
-                "A senator criticized the SEC over LSU.",
-                "2026-09-09T12:00:00Z",
-            ),
-            _article(
-                "Team signs star",
-                "Contract announced",
-                "2026-09-09T10:00:00Z",
-            ),
-        ]
-        newsworthiness_agent = FakeNewsworthinessAgent(
-            {
-                "U.S. senator slams SEC over LSU threat",
-                "Team signs star",
-            },
-            domain_mismatch_headlines={"U.S. senator slams SEC over LSU threat"},
-        )
-        research_agent = FakeRssResearchAgent(
-            articles,
-            newsworthiness_agent=newsworthiness_agent,
-            max_newsworthiness_candidates=10,
+    def select(self, story_id, reason="Greater impact than the other candidates."):
+        self.client.responses.parse.return_value = SimpleNamespace(
+            output_parsed=StoryNewsworthinessResponse(
+                selected_story_id=story_id, reason=reason
+            )
         )
 
-        story = research_agent.research()
+    def feeds(self, agent, entries_by_feed):
+        for feed, entries in zip(agent.config.feeds, entries_by_feed):
+            self.feed_bodies[feed.feed_url] = _rss(entries)
 
-        self.assertEqual(story["headline"], "Team signs star")
-        self.assertEqual(
-            [story["headline"] for story in newsworthiness_agent.received_stories],
-            ["U.S. senator slams SEC over LSU threat", "Team signs star"],
-        )
+    def payload(self):
+        self.client.responses.parse.assert_called_once()
+        return json.loads(self.client.responses.parse.call_args.kwargs["input"])
 
-    def test_returns_pending_story_when_no_recent_candidate_is_newsworthy(self):
-        articles = [
-            _article("Draft Guide", "Rankings and mock drafts", "2026-09-09T12:00:00Z"),
-            _article(
-                "Betting odds", "Lines for upcoming games", "2026-09-09T10:00:00Z"
-            ),
-        ]
-        newsworthiness_agent = FakeNewsworthinessAgent(set())
-        research_agent = FakeRssResearchAgent(
-            articles,
-            newsworthiness_agent=newsworthiness_agent,
-            max_newsworthiness_candidates=10,
-        )
+    def test_each_category_selects_once_from_at_most_ten_combined_entries(self):
+        for factory in FACTORIES:
+            for count in (1, 6, 10, 15):
+                with self.subTest(factory=factory.__name__, count=count):
+                    self.client.reset_mock()
+                    self.urlopen.reset_mock()
+                    agent = factory(self.selector)
+                    entries = [
+                        (f"Story {index}", f"Feed summary {index}",
+                         (NOW - timedelta(minutes=index)).isoformat())
+                        for index in range(count)
+                    ]
+                    # Feed order is intentionally different from chronological order.
+                    self.feeds(agent, [entries[offset::3][::-1] for offset in range(3)])
+                    self.select("story_1")
+                    before = datetime.now(timezone.utc)
 
-        story = research_agent.research()
+                    story = agent.research()
 
+                    after = datetime.now(timezone.utc)
+                    payload = self.payload()
+                    candidates = payload["candidates"]
+                    self.assertEqual(self.urlopen.call_count, 3)
+                    self.assertEqual(payload["category"], agent.config.domain)
+                    now = datetime.fromisoformat(payload["current_time_utc"])
+                    self.assertEqual(now.utcoffset(), timedelta(0))
+                    self.assertLessEqual(before, now)
+                    self.assertLessEqual(now, after)
+                    self.assertEqual(len(candidates), min(count, 10))
+                    self.assertEqual(
+                        [item["headline"] for item in candidates],
+                        [f"Story {index}" for index in range(min(count, 10))],
+                    )
+                    for index, candidate in enumerate(candidates):
+                        self.assertEqual(candidate, {
+                            "id": f"story_{index + 1}",
+                            "headline": f"Story {index}",
+                            "summary": f"Feed summary {index}",
+                            "source": agent.config.feeds[index % 3].source_name,
+                            "published_at": (NOW - timedelta(minutes=index)).isoformat(),
+                        })
+                    self.assertEqual(story["headline"], "Story 0")
+
+    def test_older_more_important_story_wins_over_qualifying_newest_story(self):
+        agent = create_finance_research_agent(self.selector)
+        self.feeds(agent, [
+            [("Retailer reports earnings", "Routine quarterly earnings.", "2026-12-30T09:00:00Z"),
+             ("Company buys supplier", "A small acquisition announced.", "2026-12-30T11:00:00Z")],
+            [("Emergency rate cut", "Central bank cuts rates, affecting millions.", "2026-12-30T10:30:00Z")],
+            [],
+        ])
+        self.select("story_2", "Both are current business news; the rate cut affects millions.")
+
+        story = agent.research()
+
+        self.assertEqual([c["headline"] for c in self.payload()["candidates"]], [
+            "Company buys supplier", "Emergency rate cut", "Retailer reports earnings",
+        ])
+        self.assertEqual(story, {
+            "domain": "Finance",
+            "headline": "Emergency rate cut",
+            "summary": "Central bank cuts rates, affecting millions.",
+            "reason": "Selected as the most important qualifying Finance article "
+                      "from BBC News Business. Both are current business news; "
+                      "the rate cut affects millions.",
+        })
+
+    def test_missing_and_invalid_dates_are_unknown_sorted_last_and_selectable(self):
+        agent = create_sports_research_agent(self.selector)
+        self.feeds(agent, [
+            [("Undated result", "A major result.", None)],
+            [("Dated result", "A minor result.", "2026-12-30T09:00:00Z")],
+            [("Unparseable date", "Another result.", "bad date")],
+        ])
+        self.select("story_2")
+
+        story = agent.research()
+
+        candidates = self.payload()["candidates"]
+        self.assertEqual([c["headline"] for c in candidates], [
+            "Dated result", "Undated result", "Unparseable date",
+        ])
+        self.assertEqual([c["published_at"] for c in candidates], [
+            "2026-12-30T09:00:00+00:00", "unknown", "unknown",
+        ])
+        self.assertEqual(story["headline"], "Undated result")
+
+    def test_no_qualifying_story_keeps_pending_fallback(self):
+        agent = create_sports_research_agent(self.selector)
+        self.feeds(agent, [[("Draft guide", "Evergreen rankings.", None)], [], []])
+        self.select(None, "Only an evergreen guide is available.")
+
+        story = agent.research()
+
+        self.payload()
         self.assertEqual(story["headline"], "Sports news pending")
         self.assertIn("Sports news is still coming in", story["summary"])
-        self.assertIn("assessing 2 recent article(s)", story["reason"])
+        self.assertIn("assessing 1 recent article(s)", story["reason"])
 
-    def test_newsworthiness_assessment_is_bounded(self):
-        articles = [
-            _article(f"Candidate {index}", "Summary", f"2026-09-09T1{index}:00:00Z")
-            for index in range(4)
-        ]
-        newsworthiness_agent = FakeNewsworthinessAgent({"Candidate 0"})
-        research_agent = FakeRssResearchAgent(
-            articles,
-            newsworthiness_agent=newsworthiness_agent,
-            max_newsworthiness_candidates=2,
+    def test_unknown_id_raises_without_retry_or_newest_fallback(self):
+        agent = create_finance_research_agent(self.selector)
+        self.feeds(agent, [[("Earnings", "Current news.", None)], [], []])
+        self.select("story_999")
+
+        with self.assertRaisesRegex(OpenAIStoryNewsworthinessError, "unknown story ID 'story_999'"):
+            agent.research()
+
+        self.payload()
+
+    def test_id_from_outside_top_ten_is_rejected(self):
+        agent = create_ai_research_agent(self.selector)
+        self.feeds(agent, [[
+            (f"Story {index}", "News.", (NOW - timedelta(minutes=index)).isoformat())
+            for index in range(11)
+        ], [], []])
+        self.select("story_11")
+
+        with self.assertRaisesRegex(OpenAIStoryNewsworthinessError, "unknown story ID 'story_11'"):
+            agent.research()
+
+        self.assertEqual(len(self.payload()["candidates"]), 10)
+
+    def test_research_rejects_invalid_id_from_alternative_selector(self):
+        selector = Mock()
+        selector.select_story.return_value = {"selected_story_id": "invalid", "reason": "Bad ID."}
+        agent = create_finance_research_agent(selector)
+        self.feeds(agent, [[("Earnings", "Current news.", None)], [], []])
+
+        with self.assertRaisesRegex(RssFeedError, "unknown story ID 'invalid'"):
+            agent.research()
+
+        selector.select_story.assert_called_once()
+
+    def test_feed_failure_does_not_prevent_selection_from_other_feeds(self):
+        failures = (
+            HTTPError("https://example.com", 503, "Unavailable", {}, None),
+            URLError("offline"), TimeoutError("timeout"), b"invalid XML", _rss([]),
         )
+        for failure in failures:
+            with self.subTest(failure=failure):
+                self.client.reset_mock()
+                agent = create_finance_research_agent(self.selector)
+                self.feeds(agent, [[], [("BBC story", "News.", None)], []])
+                self.feed_bodies[agent.config.feeds[0].feed_url] = failure
+                self.select("story_1")
 
-        story = research_agent.research()
+                story = agent.research()
 
-        self.assertEqual(story["headline"], "Sports news pending")
-        self.assertEqual(len(newsworthiness_agent.received_stories), 2)
+                self.assertEqual(story["headline"], "BBC story")
+                self.assertEqual(len(self.payload()["candidates"]), 1)
 
+    def test_no_usable_feeds_raises_without_llm_call(self):
+        agent = create_ai_research_agent(self.selector)
+        self.feeds(agent, [[], [], []])
 
-def _article(title: str, summary: str, published: str) -> RssArticle:
-    return RssArticle(
-        title=title,
-        summary=summary,
-        published_at=datetime.fromisoformat(
-            published.replace("Z", "+00:00")
-        ).astimezone(timezone.utc),
-        source_name="Test Feed",
-    )
+        with self.assertRaisesRegex(RssFeedError, "did not return any articles"):
+            agent.research()
+
+        self.client.responses.parse.assert_not_called()
+
+    def test_no_assessor_mode_still_selects_newest(self):
+        agent = create_finance_research_agent()
+        self.feeds(agent, [
+            [("Older", "Older news.", "2026-12-30T09:00:00Z")],
+            [("Newest", "Newest news.", "2026-12-30T11:00:00Z")], [],
+        ])
+
+        story = agent.research()
+
+        self.assertEqual(story["headline"], "Newest")
+        self.assertIn("most recent article from BBC News Business", story["reason"])
+        self.client.responses.parse.assert_not_called()
+
+    def test_candidate_limit_cannot_exceed_ten(self):
+        agent = replace(create_ai_research_agent(self.selector), max_newsworthiness_candidates=20)
+        self.feeds(agent, [[(f"Story {i}", "News.", None) for i in range(12)], [], []])
+        self.select("story_1")
+
+        agent.research()
+
+        self.assertEqual(len(self.payload()["candidates"]), 10)
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
 
-from ai_editorial_team.domain.models import MISSING_RSS_SUMMARY, Story
+from ai_editorial_team.domain.models import MISSING_RSS_SUMMARY, Story, StoryCandidate
 from ai_editorial_team.domain.ports import ResearchAgent, StoryNewsworthinessAgent
 
 
@@ -129,23 +129,46 @@ class RssResearchAgent:
         )
 
     def _select_newsworthy_story(self, articles: List[RssArticle]) -> Story:
-        assessed_articles = articles[: self.max_newsworthiness_candidates]
-        for article in assessed_articles:
-            candidate = self._story_from_article(
-                article,
-                f"Candidate article from {article.source_name}.",
-            )
-            decision = self.newsworthiness_agent.assess_story(candidate)
-            if decision["is_newsworthy"] and decision["matches_domain"]:
-                return self._story_from_article(
-                    article,
-                    (
-                        f"Selected as a newsworthy {self.config.domain} article "
-                        f"from {article.source_name}. {decision['reason']}"
-                    ),
-                )
+        limit = max(
+            0, min(self.max_newsworthiness_candidates, MAX_NEWSWORTHINESS_CANDIDATES)
+        )
+        assessed_articles = articles[:limit]
+        if not assessed_articles:
+            return self._pending_story(0)
 
-        return self._pending_story(len(assessed_articles))
+        candidates: List[StoryCandidate] = [
+            {
+                "id": f"story_{index + 1}",
+                "headline": article.title,
+                "summary": article.summary,
+                "source": article.source_name,
+                "published_at": article.published_at,
+            }
+            for index, article in enumerate(assessed_articles)
+        ]
+        decision = self.newsworthiness_agent.select_story(
+            self.config.domain, candidates, datetime.now(timezone.utc)
+        )
+        selected_id = decision["selected_story_id"]
+        if selected_id is None:
+            return self._pending_story(len(assessed_articles))
+
+        articles_by_id = {
+            candidate["id"]: article
+            for candidate, article in zip(candidates, assessed_articles)
+        }
+        if selected_id not in articles_by_id:
+            raise RssFeedError(
+                f"{self.config.domain} story selection returned unknown story ID "
+                f"{selected_id!r}; expected one of: {', '.join(articles_by_id)}."
+            )
+
+        article = articles_by_id[selected_id]
+        return self._story_from_article(
+            article,
+            f"Selected as the most important qualifying {self.config.domain} article "
+            f"from {article.source_name}. {decision['reason']}",
+        )
 
     @staticmethod
     def _sort_recent_articles(articles: Iterable[RssArticle]) -> List[RssArticle]:

@@ -14,6 +14,7 @@ from ai_editorial_team.domain.models import (
     StoredImage,
     XContent,
     Story,
+    StoryCandidate,
 )
 
 
@@ -32,9 +33,11 @@ class StorySummaryAgent(Protocol):
 
 
 class StoryNewsworthinessAgent(Protocol):
-    """Interface for agents that decide whether a story is timely news."""
+    """Interface for agents that select the most important qualifying story."""
 
-    def assess_story(self, story: Story) -> NewsworthinessDecision:
+    def select_story(
+        self, domain: str, candidates: List[StoryCandidate], current_time: datetime
+    ) -> NewsworthinessDecision:
         ...
 
 

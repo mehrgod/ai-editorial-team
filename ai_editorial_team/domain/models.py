@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import List
 
 from typing_extensions import NotRequired, TypedDict
@@ -13,9 +14,16 @@ class Story(TypedDict):
     reason: str
 
 
+class StoryCandidate(TypedDict):
+    id: str
+    headline: str
+    summary: str
+    source: str
+    published_at: datetime | None
+
+
 class NewsworthinessDecision(TypedDict):
-    is_newsworthy: bool
-    matches_domain: bool
+    selected_story_id: str | None
     reason: str
 
 

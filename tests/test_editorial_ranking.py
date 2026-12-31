@@ -1,10 +1,25 @@
 import io
 import unittest
 from contextlib import redirect_stdout
+from dataclasses import replace
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from ai_editorial_team.application.workflow import EditorialWorkflow
 from ai_editorial_team.domain.models import MISSING_RSS_SUMMARY, Story
 from ai_editorial_team.presentation.cli import run_cli
+from ai_editorial_team.infrastructure.content.openai_story_newsworthiness_agent import (
+    StoryNewsworthinessAgent,
+    StoryNewsworthinessResponse,
+)
+from ai_editorial_team.infrastructure.research.rss_agents import (
+    RssArticle,
+    RssResearchAgent,
+    create_ai_research_agent,
+    create_finance_research_agent,
+    create_sports_research_agent,
+)
 
 
 class FakeResearchAgent:
@@ -201,6 +216,54 @@ class EditorialRankingWorkflowTests(unittest.TestCase):
             {story["headline"] for story in self.chief_editor.received_stories},
             {"Finance headline", "AI headline", "Sports headline"},
         )
+
+    def test_batch_research_passes_one_result_per_category_including_pending(self):
+        clients = [Mock() for _ in range(3)]
+        agents = []
+        factories = (
+            create_finance_research_agent,
+            create_ai_research_agent,
+            create_sports_research_agent,
+        )
+        for index, (factory, client) in enumerate(zip(factories, clients)):
+            client.responses.parse.return_value = SimpleNamespace(
+                output_parsed=StoryNewsworthinessResponse(
+                    selected_story_id=None if index == 2 else "story_2",
+                    reason="Greater impact, or no qualifying sports story.",
+                )
+            )
+            agents.append(factory(StoryNewsworthinessAgent(client=client, model="gpt-test")))
+        workflow = replace(
+            self.workflow,
+            finance_research_agent=agents[0],
+            ai_research_agent=agents[1],
+            sports_research_agent=agents[2],
+        )
+        articles = [
+            RssArticle("Newest", "Minor development.", datetime(2026, 12, 30, 12, tzinfo=timezone.utc), "Feed"),
+            RssArticle("Important", "Major development.", datetime(2026, 12, 30, 11, tzinfo=timezone.utc), "Feed"),
+        ]
+        with patch.object(
+            RssResearchAgent,
+            "_fetch_articles",
+            autospec=True,
+            side_effect=lambda agent, feed: (
+                articles if feed == agent.config.feeds[0] else []
+            ),
+        ):
+            workflow.run()
+
+        stories = self.chief_editor.received_stories
+        self.assertEqual(len(stories), 3)
+        self.assertEqual({story["domain"]: story["headline"] for story in stories}, {
+            "Finance": "Important",
+            "Artificial Intelligence": "Important",
+            "Sports": "Sports news pending",
+        })
+        for story in stories:
+            self.assertEqual(set(story), {"domain", "headline", "summary", "reason"})
+        for client in clients:
+            client.responses.parse.assert_called_once()
 
     def test_missing_rss_summary_is_generated_before_editorial_work(self):
         self.finance_story["summary"] = MISSING_RSS_SUMMARY
