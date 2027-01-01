@@ -67,7 +67,7 @@ class PostgresDashboardRepository:
     def get_stories(self, run_id: UUID) -> list[dict[str, Any]]:
         return self._fetch_all(
             """
-            SELECT rank, domain, headline, summary, editorial_reason
+            SELECT rank, domain, headline, summary, editorial_reason, source_url
             FROM stories
             WHERE run_id = %s
             ORDER BY rank ASC

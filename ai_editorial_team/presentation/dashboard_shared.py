@@ -4,6 +4,7 @@ from typing import Literal
 
 import streamlit as st
 
+from ai_editorial_team.infrastructure.research.rss_agents import _valid_source_url
 from ai_editorial_team.infrastructure.persistence.postgres_dashboard_repository import (
     DASHBOARD_TIMEZONE,
     PostgresDashboardRepository,
@@ -232,3 +233,6 @@ def _render_news_story(story, *, lead: bool = False) -> None:
         else:
             st.subheader(story["headline"], anchor=False)
         st.write(story["summary"])
+        source_url = _valid_source_url(story.get("source_url"))
+        if source_url is not None:
+            st.link_button("Read original story", source_url)

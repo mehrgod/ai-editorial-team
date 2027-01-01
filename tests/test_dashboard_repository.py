@@ -227,6 +227,7 @@ class PostgresDashboardRepositoryTests(unittest.TestCase):
                 "headline": "Headline",
                 "summary": "Summary",
                 "editorial_reason": "Reason",
+                "source_url": "https://example.com/sports",
             }
         ]
         cursor.fetchall.return_value = expected
@@ -237,6 +238,7 @@ class PostgresDashboardRepositoryTests(unittest.TestCase):
         statement, parameters = cursor.execute.call_args.args
         self.assertIs(actual, expected)
         self.assertIn("FROM stories", statement)
+        self.assertIn("editorial_reason, source_url", statement)
         self.assertIn("WHERE run_id = %s", statement)
         self.assertIn("ORDER BY rank ASC", statement)
         self.assertEqual(parameters, (RUN_ID,))

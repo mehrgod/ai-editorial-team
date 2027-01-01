@@ -121,6 +121,87 @@ class DashboardPagesTests(unittest.TestCase):
             ["https://example.com/instagram", "https://example.com/X"],
         )
 
+    def test_original_links_are_inside_matching_ranked_cards_below_summaries(self):
+        self.repository.get_stories.return_value = [
+            {**_story(rank), "source_url": f"https://example.com/article-{rank}"}
+            for rank in (3, 1, 2, 4)
+        ]
+        self.repository.get_publications.return_value = [
+            _publication("instagram"), _publication("x")
+        ]
+
+        app = self.app()
+
+        cards = _news_cards(app)
+        self.assertEqual(len(cards), 3)
+        for rank, card in enumerate(cards, start=1):
+            self.assertEqual(
+                [child.type for child in card.children.values()],
+                ["markdown", "header" if rank == 1 else "subheader", "markdown", "link_button"],
+            )
+            self.assertEqual(card.children[1].value, f"Headline {rank}")
+            self.assertEqual(card.children[2].value, f"Summary {rank}")
+            self.assertEqual(card.get("link_button")[0].proto.label, "Read original story")
+            self.assertEqual(card.get("link_button")[0].proto.url, f"https://example.com/article-{rank}")
+        self.assertEqual(_links(app)[-2:], ["https://example.com/instagram", "https://example.com/x"])
+        self.assertTrue(all(not item.proto.allow_html for item in app.markdown))
+
+    def test_original_links_preserve_latest_and_selected_historical_edition_pairing(self):
+        self.repository.get_runs_for_date.return_value = [
+            self.run,
+            {**self.run, "id": OTHER_RUN_ID, "started_at": STARTED_AT.replace(hour=23)},
+        ]
+        self.repository.get_stories.side_effect = lambda run_id: [
+            {
+                **_story(rank),
+                "headline": f"{run_id} story {rank}",
+                "source_url": f"https://example.com/{run_id}/story-{rank}",
+            }
+            for rank in (3, 1, 2)
+        ]
+        app = self.app()
+        app.date_input(key="news_previous_posts_date").set_value(SELECTED_DATE).run()
+        app.selectbox(key="news_previous_posts_run").set_value(1).run()
+
+        self.assertFalse(app.exception)
+        cards = _news_cards(app)
+        self.assertEqual(len(cards), 6)
+        for card, (run_id, rank) in zip(cards, [
+            (run_id, rank) for run_id in (RUN_ID, OTHER_RUN_ID) for rank in (1, 2, 3)
+        ]):
+            self.assertEqual(card.children[1].value, f"{run_id} story {rank}")
+            self.assertEqual(card.get("link_button")[0].proto.url, f"https://example.com/{run_id}/story-{rank}")
+
+    def test_original_link_omits_missing_blank_and_invalid_stored_urls(self):
+        for url in (
+            None, "", "  ", "/relative", "//example.com/article", "https://",
+            "https:///article", "javascript:alert(1)", "data:text/plain,news",
+            "ftp://example.com/article", "https://[broken/article",
+            "https://example.com:bad/article", "https://example.com:99999/article",
+            "https://exa mple.com/article", "https://example.com/a\nb",
+        ):
+            with self.subTest(url=url):
+                self.repository.get_stories.return_value = [
+                    _story(1),
+                    {**_story(2), "source_url": url},
+                    {**_story(3), "source_url": "  http://example.com/sports?x=1&y=2  "},
+                ]
+                app = self.app()
+                cards = _news_cards(app)
+                self.assertEqual([len(card.get("link_button")) for card in cards], [0, 0, 1])
+                self.assertEqual(_links(app), [
+                    "http://example.com/sports?x=1&y=2", "https://example.com/instagram"
+                ])
+
+    def test_admin_does_not_render_original_story_links(self):
+        self.repository.get_stories.return_value = [
+            {**_story(1), "source_url": "https://example.com/article"}
+        ]
+        app = self.app().switch_page("app_pages/admin.py").run()
+        self.assertFalse(app.exception)
+        self.assertNotIn("https://example.com/article", _links(app))
+        self.assertFalse(any(item.proto.label == "Read original story" for item in app.get("link_button")))
+
     def test_failed_publication_link_is_hidden_while_successful_content_remains(self):
         self.repository.get_publications.return_value = [
             _publication("instagram", status="failed"),
@@ -449,6 +530,10 @@ def _publication(platform, *, status="published"):
 
 def _links(app):
     return [item.proto.url for item in app.get("link_button")]
+
+
+def _news_cards(app):
+    return [block for block in app.get("flex_container") if block.proto.flex_container.border]
 
 
 def _story_headlines(app):
