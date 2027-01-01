@@ -10,7 +10,7 @@ from ai_editorial_team.presentation.dashboard_shared import (
 )
 
 
-st.title("News")
+st.title("AI Editorial Team")
 try:
     repository = PostgresDashboardRepository.from_env()
 except PostgresDashboardRepositoryError:
@@ -25,6 +25,11 @@ else:
     if latest_run is None:
         st.info("No published news found yet.")
     else:
-        _render_news_run(repository, latest_run, heading="Latest Stories")
+        _render_news_run(repository, latest_run)
 
 _render_previous_posts(repository, public=True)
+st.page_link(
+    "app_pages/admin.py",
+    label="Admin Dashboard",
+    icon=":material/admin_panel_settings:",
+)

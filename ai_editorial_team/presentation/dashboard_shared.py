@@ -1,5 +1,6 @@
 from datetime import date, datetime, time
 from decimal import Decimal
+from typing import Literal
 
 import streamlit as st
 
@@ -65,14 +66,15 @@ def _render_previous_posts(
 ) -> None:
     date_key = "news_previous_posts_date" if public else "previous_posts_date"
     run_key = "news_previous_posts_run" if public else "previous_posts_run"
-    st.header("Previous Posts")
+    st.header("Previous editions" if public else "Previous Posts")
     selected_date = st.date_input(
-        "Select date",
+        "Edition date" if public else "Select date",
         value=None,
         max_value=datetime.now(DASHBOARD_TIMEZONE).date(),
         key=date_key,
         on_change=_reset_previous_run,
         args=(run_key,),
+        width=220 if public else "stretch",
     )
     if not isinstance(selected_date, date):
         return
@@ -103,7 +105,7 @@ def _render_previous_posts(
             selected_run = runs[selected_index]
 
     if public:
-        _render_news_run(repository, selected_run, heading="Selected Day's Stories")
+        _render_news_run(repository, selected_run)
         return
 
     try:
@@ -174,9 +176,7 @@ def _reset_previous_run(run_key: str) -> None:
     st.session_state[run_key] = 0
 
 
-def _render_news_run(
-    repository: PostgresDashboardRepository, run, *, heading: str
-) -> None:
+def _render_news_run(repository: PostgresDashboardRepository, run) -> None:
     try:
         publications = repository.get_publications(run["id"])
         published = {
@@ -193,11 +193,42 @@ def _render_news_run(
         st.error("News is temporarily unavailable.")
         return
 
-    _render_stories(
-        sorted(stories, key=lambda story: story["rank"])[:3],
-        heading=heading,
-        empty_message="No stories available.",
-        include_editorial_reason=False,
-    )
-    for platform, label in (("instagram", "Instagram"), ("x", "X")):
-        _render_publication(label, published.get(platform), public=True)
+    publication_times = [
+        item["published_at"]
+        for item in published.values()
+        if item.get("published_at") is not None
+    ]
+    edition_time = max(publication_times) if publication_times else run.get("started_at")
+    if edition_time is not None:
+        label = "Published" if publication_times else "Run started"
+        st.caption(f"{label}: {_format_datetime(edition_time)}")
+
+    _render_news_stories(sorted(stories, key=lambda story: story["rank"])[:3])
+    with st.container(horizontal=True):
+        for platform, label in (("instagram", "Instagram"), ("x", "X")):
+            _render_publication(label, published.get(platform), public=True)
+
+
+def _render_news_stories(stories) -> None:
+    if not stories:
+        st.info("No stories available.")
+        return
+
+    _render_news_story(stories[0], lead=True)
+    if len(stories) > 1:
+        for column, story in zip(st.columns(2, gap="large"), stories[1:]):
+            with column:
+                _render_news_story(story)
+
+
+def _render_news_story(story, *, lead: bool = False) -> None:
+    colors: dict[str, Literal["green", "blue", "orange", "gray"]] = {
+        "Finance": "green", "Artificial Intelligence": "blue", "Sports": "orange"
+    }
+    with st.container():
+        st.badge(story["domain"], color=colors.get(story["domain"], "gray"))
+        if lead:
+            st.header(story["headline"], anchor=False)
+        else:
+            st.subheader(story["headline"], anchor=False)
+        st.write(story["summary"])

@@ -1,5 +1,5 @@
 import unittest
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import UUID
@@ -74,18 +74,25 @@ class DashboardPagesTests(unittest.TestCase):
 
     def test_news_is_default_and_shows_three_ranked_stories_and_publication(self):
         app = self.app()
-        self.assertEqual(app.title[0].value, "News")
+        self.assertEqual([item.value for item in app.title], ["AI Editorial Team"])
+        self.assertEqual(
+            [item.value for item in app.header], ["Headline 1", "Previous editions"]
+        )
         self.assertEqual(
             [item.value for item in app.subheader],
-            ["Headline 1", "Headline 2", "Headline 3"],
+            ["Headline 2", "Headline 3"],
         )
         self.assertEqual(
             [item.value for item in app.caption],
-            ["Rank 1 · Technology", "Rank 2 · Technology", "Rank 3 · Technology"],
+            ["Published: 2026-11-10 13:00:00 EST"],
         )
         self.assertEqual(
             [item.value for item in app.markdown],
-            ["Summary 1", "Summary 2", "Summary 3"],
+            [
+                ":green-badge[Finance]", "Summary 1",
+                ":blue-badge[Artificial Intelligence]", "Summary 2",
+                ":orange-badge[Sports]", "Summary 3",
+            ],
         )
         self.assertEqual(_links(app), ["https://example.com/instagram"])
         self.repository.get_latest_published_run.assert_called_once_with()
@@ -102,6 +109,7 @@ class DashboardPagesTests(unittest.TestCase):
         self.factory.assert_not_called()
         self.aws_client.assert_not_called()
         self.assertEqual(self.control.mock_calls, [])
+        self.assertEqual(app.get("page_link")[0].proto.label, "Admin Dashboard")
 
     def test_both_successful_platform_links_render(self):
         self.repository.get_publications.return_value = [
@@ -120,7 +128,7 @@ class DashboardPagesTests(unittest.TestCase):
         ]
         app = self.app()
         self.assertEqual(_links(app), ["https://example.com/x"])
-        self.assertEqual(len(app.subheader), 3)
+        self.assertEqual(len(_story_headlines(app)), 3)
         self.assertFalse(app.error)
 
     def test_successful_publication_without_url_still_shows_stories(self):
@@ -128,7 +136,7 @@ class DashboardPagesTests(unittest.TestCase):
             {**_publication("x"), "url": None}
         ]
         app = self.app()
-        self.assertEqual(len(app.subheader), 3)
+        self.assertEqual(len(_story_headlines(app)), 3)
         self.assertEqual(_links(app), [])
 
     def test_unpublished_content_never_renders(self):
@@ -219,7 +227,7 @@ class DashboardPagesTests(unittest.TestCase):
         )
         self.repository.get_stories.assert_called_with(OTHER_RUN_ID)
         self.repository.get_publications.assert_called_with(OTHER_RUN_ID)
-        self.assertIn(str(OTHER_RUN_ID), [item.value for item in app.subheader])
+        self.assertEqual(_story_headlines(app), [str(RUN_ID), str(OTHER_RUN_ID)])
         self.assertTrue(
             all("Success" not in option for option in app.selectbox[0].options)
         )
@@ -237,7 +245,9 @@ class DashboardPagesTests(unittest.TestCase):
         app.run()
         self.assertFalse(app.exception)
         self.assertFalse(app.selectbox)
-        self.assertIn("Selected Day's Stories", [item.value for item in app.header])
+        self.assertEqual(
+            _story_headlines(app), ["Headline 1", "Headline 1", "Headline 2", "Headline 3", "Headline 2", "Headline 3"]
+        )
         self.repository.get_runs_for_date.side_effect = (
             PostgresDashboardRepositoryError("internal error")
         )
@@ -369,11 +379,59 @@ class DashboardPagesTests(unittest.TestCase):
             app.session_state["current_task_arn"], "arn:aws:ecs:internal:task/example"
         )
 
+    def test_edition_uses_latest_successful_publication_time_in_eastern(self):
+        self.repository.get_publications.return_value = [
+            {**_publication("instagram"), "published_at": STARTED_AT + timedelta(minutes=2)},
+            {**_publication("x"), "published_at": STARTED_AT + timedelta(minutes=3)},
+            {**_publication("other"), "published_at": STARTED_AT + timedelta(days=1)},
+        ]
+        app = self.app()
+        self.assertEqual(app.caption[0].value, "Published: 2026-11-10 13:03:00 EST")
+
+    def test_run_start_is_labeled_when_successful_publication_dates_are_missing(self):
+        self.repository.get_publications.return_value = [
+            {**_publication("instagram"), "published_at": None},
+            _publication("x", status="failed"),
+        ]
+        app = self.app()
+        self.assertEqual(app.caption[0].value, "Run started: 2026-11-10 13:00:00 EST")
+
+    def test_edition_timestamp_handles_eastern_daylight_time_and_date_boundary(self):
+        self.repository.get_publications.return_value = [{
+            **_publication("instagram"),
+            "published_at": datetime(2026, 7, 2, 1, 30, tzinfo=timezone.utc),
+        }]
+        app = self.app()
+        self.assertEqual(app.caption[0].value, "Published: 2026-07-01 21:30:00 EDT")
+
+    def test_long_rss_text_is_kept_in_full_without_unsafe_html(self):
+        headline = "A long headline about a meaningful development " * 6
+        summary = ("A complete summary with important context. " * 12).strip()
+        self.repository.get_stories.return_value = [
+            {**_story(rank), "headline": f"{headline}{rank}", "summary": summary}
+            for rank in (3, 1, 2)
+        ]
+        app = self.app()
+        self.assertEqual(_story_headlines(app), [f"{headline}{rank}" for rank in (1, 2, 3)])
+        self.assertEqual([item.value for item in app.markdown if item.value == summary], [summary] * 3)
+        self.assertTrue(all(not item.proto.allow_html for item in app.markdown))
+
+    def test_empty_published_edition_preserves_story_empty_state_and_links(self):
+        self.repository.get_stories.return_value = []
+        app = self.app()
+        self.assertEqual(app.info[0].value, "No stories available.")
+        self.assertEqual(_links(app), ["https://example.com/instagram"])
+
+    def test_unknown_category_remains_readable(self):
+        self.repository.get_stories.return_value = [{**_story(1), "domain": "Other"}]
+        app = self.app()
+        self.assertEqual(app.markdown[0].value, ":gray-badge[Other]")
+
 
 def _story(rank):
     return {
         "rank": rank,
-        "domain": "Technology",
+        "domain": {1: "Finance", 2: "Artificial Intelligence", 3: "Sports"}.get(rank, "Technology"),
         "headline": f"Headline {rank}",
         "summary": f"Summary {rank}",
         "editorial_reason": "Internal editorial reason",
@@ -391,6 +449,12 @@ def _publication(platform, *, status="published"):
 
 def _links(app):
     return [item.proto.url for item in app.get("link_button")]
+
+
+def _story_headlines(app):
+    return [item.value for item in app.header if item.value != "Previous editions"] + [
+        item.value for item in app.subheader
+    ]
 
 
 if __name__ == "__main__":

@@ -208,7 +208,7 @@ class DashboardAuthenticationTests(unittest.TestCase):
         app.secrets = {"unrelated": "test"}
         app.run()
         self.assertFalse(app.exception)
-        self.assertEqual(app.title[0].value, "News")
+        self.assertEqual(app.title[0].value, "AI Editorial Team")
         self.assertEqual(len(app.date_input), 1)
         self.assertFalse(app.button)
         self.factory.assert_not_called()
@@ -231,7 +231,7 @@ class DashboardAuthenticationTests(unittest.TestCase):
 
     def test_login_returns_to_public_home_then_authorized_admin_is_accessible(self):
         app = self.app(logged_in=True).run()
-        self.assertEqual(app.title[0].value, "News")
+        self.assertEqual(app.title[0].value, "AI Editorial Team")
         app.switch_page("app_pages/admin.py").run()
         self.assertFalse(app.exception)
         self.assertEqual(app.title[0].value, "AI Editorial Team Dashboard")
@@ -430,14 +430,18 @@ class DashboardAuthenticationTests(unittest.TestCase):
         self.repository.get_runs_for_date.return_value = [{"id": "published"}]
         app = self.app().run()
         self.assertFalse(app.exception)
-        self.assertEqual(len(app.subheader), 3)
+        self.assertEqual(len(app.subheader), 2)
+        self.assertIn("Public story 1", [item.value for item in app.header])
         self.assertEqual(len(app.get("link_button")), 2)
         self.assertFalse(app.expander)
         app.date_input(key="news_previous_posts_date").set_value(
             date(2026, 11, 10)
         ).run()
         self.assertFalse(app.exception)
-        self.assertEqual(len(app.subheader), 6)
+        self.assertEqual(len(app.subheader), 4)
+        self.assertEqual(
+            [item.value for item in app.header].count("Public story 1"), 2
+        )
         self.assertEqual(len(app.get("link_button")), 4)
         self.repository.get_runs_for_date.assert_called_once_with(
             date(2026, 11, 10), published_only=True

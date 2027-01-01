@@ -31,6 +31,9 @@ def main() -> None:
             ),
         ]
     )
+    st.set_page_config(
+        initial_sidebar_state="collapsed" if page.url_path == "" else "auto"
+    )
     page.run()
 
 
