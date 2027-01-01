@@ -225,7 +225,7 @@ def _render_news_story(story, *, lead: bool = False) -> None:
     colors: dict[str, Literal["green", "blue", "orange", "gray"]] = {
         "Finance": "green", "Artificial Intelligence": "blue", "Sports": "orange"
     }
-    with st.container():
+    with st.container(border=True):
         st.badge(story["domain"], color=colors.get(story["domain"], "gray"))
         if lead:
             st.header(story["headline"], anchor=False)
