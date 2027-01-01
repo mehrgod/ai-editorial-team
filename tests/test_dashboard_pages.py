@@ -7,7 +7,7 @@ from uuid import UUID
 from streamlit.testing.v1 import AppTest
 import psycopg
 
-from dashboard_test_support import configure_admin_app
+from dashboard_test_support import configure_admin_app, edition_headers
 
 from ai_editorial_team.infrastructure.aws.dashboard_control import ScheduleDetails
 from ai_editorial_team.infrastructure.persistence.postgres_dashboard_repository import (
@@ -83,7 +83,7 @@ class DashboardPagesTests(unittest.TestCase):
             ["Headline 2", "Headline 3"],
         )
         self.assertEqual(
-            [item.value for item in app.caption],
+            [timestamp for header in edition_headers(app) for timestamp in header.timestamps],
             ["Published: 2026-11-10 13:00:00 EST"],
         )
         self.assertEqual(
@@ -120,6 +120,48 @@ class DashboardPagesTests(unittest.TestCase):
             _links(self.app()),
             ["https://example.com/instagram", "https://example.com/X"],
         )
+
+    def test_social_logos_are_accessible_and_render_above_story_cards(self):
+        self.repository.get_publications.return_value = [_publication("instagram"), _publication("x")]
+        app = self.app()
+        header = edition_headers(app)[0]
+        self.assertEqual([link["aria-label"] for link in header.links], [
+            "View this edition on Instagram", "View this edition on X"
+        ])
+        for link in header.links:
+            self.assertEqual(link["title"], link["aria-label"])
+            self.assertEqual(link["target"], "_blank")
+            self.assertEqual(link["rel"], "noopener noreferrer")
+        children = list(app.main.children.values())
+        self.assertLess(
+            next(index for index, node in enumerate(children) if node.type == "html"),
+            next(index for index, node in enumerate(children) if node.type == "flex_container"),
+        )
+        self.assertEqual(header.images[0]["alt"], "")
+        self.assertTrue(header.images[0]["src"].startswith("data:image/svg+xml;base64,"))
+        self.assertFalse(app.get("link_button"))
+
+    def test_social_links_use_each_edition_own_posts_and_hide_invalid_urls(self):
+        self.repository.get_runs_for_date.return_value = [{**self.run, "id": OTHER_RUN_ID}]
+        self.repository.get_publications.side_effect = lambda run_id: [
+            {**_publication("instagram"), "url": f"https://example.com/p/{run_id}?a=1&b=2"},
+            {**_publication("x"), "url": "javascript:alert(1)"},
+        ]
+        app = self.app()
+        app.date_input(key="news_previous_posts_date").set_value(SELECTED_DATE).run()
+        self.assertFalse(app.exception)
+        headers = edition_headers(app)
+        self.assertEqual(len(headers), 2)
+        self.assertEqual([header.links[0]["href"] for header in headers], [
+            f"https://example.com/p/{run_id}?a=1&b=2" for run_id in (RUN_ID, OTHER_RUN_ID)
+        ])
+        self.assertTrue(all(len(header.links) == 1 for header in headers))
+
+    def test_social_header_is_absent_from_admin(self):
+        app = self.app().switch_page("app_pages/admin.py").run()
+        self.assertFalse(app.exception)
+        self.assertEqual(edition_headers(app), [])
+        self.assertIn("https://example.com/instagram", _links(app))
 
     def test_original_links_are_inside_matching_ranked_cards_below_summaries(self):
         self.repository.get_stories.return_value = [
@@ -467,7 +509,7 @@ class DashboardPagesTests(unittest.TestCase):
             {**_publication("other"), "published_at": STARTED_AT + timedelta(days=1)},
         ]
         app = self.app()
-        self.assertEqual(app.caption[0].value, "Published: 2026-11-10 13:03:00 EST")
+        self.assertEqual(edition_headers(app)[0].timestamps[0], "Published: 2026-11-10 13:03:00 EST")
 
     def test_run_start_is_labeled_when_successful_publication_dates_are_missing(self):
         self.repository.get_publications.return_value = [
@@ -475,7 +517,7 @@ class DashboardPagesTests(unittest.TestCase):
             _publication("x", status="failed"),
         ]
         app = self.app()
-        self.assertEqual(app.caption[0].value, "Run started: 2026-11-10 13:00:00 EST")
+        self.assertEqual(edition_headers(app)[0].timestamps[0], "Run started: 2026-11-10 13:00:00 EST")
 
     def test_edition_timestamp_handles_eastern_daylight_time_and_date_boundary(self):
         self.repository.get_publications.return_value = [{
@@ -483,7 +525,7 @@ class DashboardPagesTests(unittest.TestCase):
             "published_at": datetime(2026, 7, 2, 1, 30, tzinfo=timezone.utc),
         }]
         app = self.app()
-        self.assertEqual(app.caption[0].value, "Published: 2026-07-01 21:30:00 EDT")
+        self.assertEqual(edition_headers(app)[0].timestamps[0], "Published: 2026-07-01 21:30:00 EDT")
 
     def test_long_rss_text_is_kept_in_full_without_unsafe_html(self):
         headline = "A long headline about a meaningful development " * 6
@@ -529,7 +571,9 @@ def _publication(platform, *, status="published"):
 
 
 def _links(app):
-    return [item.proto.url for item in app.get("link_button")]
+    return [item.proto.url for item in app.get("link_button")] + [
+        link["href"] for header in edition_headers(app) for link in header.links
+    ]
 
 
 def _news_cards(app):

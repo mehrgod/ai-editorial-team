@@ -432,7 +432,7 @@ class DashboardAuthenticationTests(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertEqual(len(app.subheader), 2)
         self.assertIn("Public story 1", [item.value for item in app.header])
-        self.assertEqual(len(app.get("link_button")), 2)
+        self.assertEqual(sum(item.proto.body.count('class="news-social-link"') for item in app.get("html")), 2)
         self.assertFalse(app.expander)
         app.date_input(key="news_previous_posts_date").set_value(
             date(2026, 11, 10)
@@ -442,7 +442,7 @@ class DashboardAuthenticationTests(unittest.TestCase):
         self.assertEqual(
             [item.value for item in app.header].count("Public story 1"), 2
         )
-        self.assertEqual(len(app.get("link_button")), 4)
+        self.assertEqual(sum(item.proto.body.count('class="news-social-link"') for item in app.get("html")), 4)
         self.repository.get_runs_for_date.assert_called_once_with(
             date(2026, 11, 10), published_only=True
         )

@@ -10,6 +10,7 @@ from ai_editorial_team.infrastructure.persistence.postgres_dashboard_repository 
     PostgresDashboardRepository,
     PostgresDashboardRepositoryError,
 )
+from ai_editorial_team.presentation.news_social_links import render_news_edition_header
 
 
 def _render_stories(
@@ -200,14 +201,13 @@ def _render_news_run(repository: PostgresDashboardRepository, run) -> None:
         if item.get("published_at") is not None
     ]
     edition_time = max(publication_times) if publication_times else run.get("started_at")
+    timestamp = None
     if edition_time is not None:
         label = "Published" if publication_times else "Run started"
-        st.caption(f"{label}: {_format_datetime(edition_time)}")
+        timestamp = f"{label}: {_format_datetime(edition_time)}"
+    render_news_edition_header(timestamp, published)
 
     _render_news_stories(sorted(stories, key=lambda story: story["rank"])[:3])
-    with st.container(horizontal=True):
-        for platform, label in (("instagram", "Instagram"), ("x", "X")):
-            _render_publication(label, published.get(platform), public=True)
 
 
 def _render_news_stories(stories) -> None:

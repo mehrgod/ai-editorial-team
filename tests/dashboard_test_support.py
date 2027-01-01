@@ -1,6 +1,7 @@
 """Synthetic native-auth fixtures; tests never use local OAuth credentials."""
 
 from copy import deepcopy
+from html.parser import HTMLParser
 from time import time
 
 from streamlit.testing.v1 import AppTest
@@ -29,3 +30,38 @@ def configure_admin_app(app: AppTest) -> AppTest:
         "exp": time() + 3600,
     }
     return app
+
+
+class EditionHeaderParser(HTMLParser):
+    def __init__(self, body):
+        super().__init__()
+        self.links = []
+        self.images = []
+        self.timestamps = []
+        self._timestamp = False
+        self.feed(body)
+
+    def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        if tag == "a":
+            self.links.append(attributes)
+        elif tag == "img":
+            self.images.append(attributes)
+        elif tag == "p" and attributes.get("class") == "news-edition-timestamp":
+            self._timestamp = True
+
+    def handle_data(self, data):
+        if self._timestamp:
+            self.timestamps.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "p":
+            self._timestamp = False
+
+
+def edition_headers(app):
+    return [
+        EditionHeaderParser(item.proto.body)
+        for item in app.get("html")
+        if '<div class="news-edition-header">' in item.proto.body
+    ]
