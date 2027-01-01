@@ -148,10 +148,8 @@ class EditorialWorkflow:
             return story
 
         return {
-            "domain": story["domain"],
-            "headline": story["headline"],
+            **story,
             "summary": self.story_summary_agent.summarize_story(story),
-            "reason": story["reason"],
         }
 
     def _chief_editor_node(self, state: EditorialGraphState) -> dict:

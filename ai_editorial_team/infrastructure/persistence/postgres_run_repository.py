@@ -71,6 +71,7 @@ class PostgresRunRepository(RunRepository):
                 ranked_story["story"]["headline"],
                 ranked_story["story"]["summary"],
                 ranked_story["editorial_reason"],
+                ranked_story["story"].get("source_url"),
                 run_id,
                 ranked_story["rank"],
             )
@@ -86,9 +87,10 @@ class PostgresRunRepository(RunRepository):
                 domain,
                 headline,
                 summary,
-                editorial_reason
+                editorial_reason,
+                source_url
             )
-            SELECT %s, %s, %s, %s, %s, %s, %s
+            SELECT %s, %s, %s, %s, %s, %s, %s, %s
             WHERE NOT EXISTS (
                 SELECT 1
                 FROM stories

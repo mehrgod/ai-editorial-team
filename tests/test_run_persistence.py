@@ -141,6 +141,11 @@ class PostgresRunRepositoryTests(unittest.TestCase):
         cursor = connection.cursor.return_value.__enter__.return_value
         statement, parameters = _executed_batch(cursor)
         self.assertIn("INSERT INTO stories", statement)
+        self.assertIn(
+            "INSERT INTO stories ( id, run_id, rank, domain, headline, summary, "
+            "editorial_reason, source_url ) SELECT %s, %s, %s, %s, %s, %s, %s, %s",
+            " ".join(statement.split()),
+        )
         self.assertIn("WHERE NOT EXISTS", statement)
         self.assertIn("WHERE run_id = %s AND rank = %s", statement)
         self.assertEqual(len(parameters), 3)
@@ -155,6 +160,7 @@ class PostgresRunRepositoryTests(unittest.TestCase):
                     "Sports headline",
                     "Sports summary",
                     "Sports editorial reason",
+                    None,
                     RUN_ID,
                     1,
                 ),
@@ -166,6 +172,7 @@ class PostgresRunRepositoryTests(unittest.TestCase):
                     "AI headline",
                     "AI summary",
                     "AI editorial reason",
+                    None,
                     RUN_ID,
                     2,
                 ),
@@ -177,6 +184,7 @@ class PostgresRunRepositoryTests(unittest.TestCase):
                     "Finance headline",
                     "Finance summary",
                     "Finance editorial reason",
+                    None,
                     RUN_ID,
                     3,
                 ),
@@ -187,6 +195,44 @@ class PostgresRunRepositoryTests(unittest.TestCase):
             "postgresql://test",
             prepare_threshold=None,
         )
+        connection.commit.assert_called_once_with()
+        connection.close.assert_called_once_with()
+
+    @patch(
+        "ai_editorial_team.infrastructure.persistence."
+        "postgres_run_repository.psycopg.connect"
+    )
+    def test_save_stories_keeps_urls_and_null_with_their_original_ranks(self, connect):
+        connection = _mock_connection(connect)
+        repository = PostgresRunRepository(
+            "postgresql://test", uuid_factory=Mock(side_effect=STORY_IDS)
+        )
+        stories = [
+            {
+                **RANKED_STORIES[index],
+                "story": {**RANKED_STORIES[index]["story"], **url_fields},
+            }
+            for index, url_fields in (
+                (2, {"source_url": "https://example.com/finance"}),
+                (0, {"source_url": "https://example.com/sports?edition=1"}),
+                (1, {}),
+            )
+        ]
+
+        repository.save_stories(RUN_ID, stories)
+
+        cursor = connection.cursor.return_value.__enter__.return_value
+        statement, parameters = _executed_batch(cursor)
+        self.assertEqual(
+            [(row[1], row[2], row[7], row[8], row[9]) for row in parameters],
+            [
+                (RUN_ID, 3, "https://example.com/finance", RUN_ID, 3),
+                (RUN_ID, 1, "https://example.com/sports?edition=1", RUN_ID, 1),
+                (RUN_ID, 2, None, RUN_ID, 2),
+            ],
+        )
+        self.assertEqual(statement.count("%s"), 10)
+        self.assertNotIn("https://example.com", statement)
         connection.commit.assert_called_once_with()
         connection.close.assert_called_once_with()
 

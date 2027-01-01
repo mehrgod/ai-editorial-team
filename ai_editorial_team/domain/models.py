@@ -12,6 +12,7 @@ class Story(TypedDict):
     headline: str
     summary: str
     reason: str
+    source_url: NotRequired[str]
 
 
 class StoryCandidate(TypedDict):

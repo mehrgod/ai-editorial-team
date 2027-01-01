@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+import xml.etree.ElementTree as ET
 
 from ai_editorial_team.application.workflow import EditorialWorkflow
 from ai_editorial_team.domain.models import MISSING_RSS_SUMMARY, Story
@@ -19,6 +20,15 @@ from ai_editorial_team.infrastructure.research.rss_agents import (
     create_ai_research_agent,
     create_finance_research_agent,
     create_sports_research_agent,
+)
+from ai_editorial_team.infrastructure.content.openai_story_summary_agent import (
+    StorySummaryAgent,
+    StorySummaryResponse,
+)
+from ai_editorial_team.infrastructure.editor.openai_chief_editor import (
+    EditorialRankingResponse,
+    LLMChiefEditor,
+    RankedStoryResponse,
 )
 
 
@@ -264,6 +274,87 @@ class EditorialRankingWorkflowTests(unittest.TestCase):
             self.assertEqual(set(story), {"domain", "headline", "summary", "reason"})
         for client in clients:
             client.responses.parse.assert_called_once()
+
+    def test_selected_feed_urls_survive_summary_and_ranking_into_final_package(self):
+        for kind in ("rss", "atom"):
+            for missing_summary in (False, True):
+                with self.subTest(kind=kind, missing_summary=missing_summary):
+                    clients = [Mock() for _ in range(3)]
+                    agents = []
+                    for factory, client in zip((
+                        create_finance_research_agent,
+                        create_ai_research_agent,
+                        create_sports_research_agent,
+                    ), clients):
+                        client.responses.parse.return_value = SimpleNamespace(
+                            output_parsed=StoryNewsworthinessResponse(
+                                selected_story_id="story_2", reason="More important."
+                            )
+                        )
+                        agents.append(factory(StoryNewsworthinessAgent(client=client, model="gpt-test")))
+
+                    summary_client = Mock()
+                    summary_client.responses.parse.return_value = SimpleNamespace(
+                        output_parsed=StorySummaryResponse(summary="Generated summary.")
+                    )
+                    editor_client = Mock()
+                    editor_client.responses.parse.return_value = SimpleNamespace(
+                        output_parsed=EditorialRankingResponse(ranked_stories=[
+                            RankedStoryResponse(rank=rank, story_id=f"story_{index}", editorial_reason="Ranked by impact.")
+                            for index, rank in ((1, 3), (2, 1), (3, 2))
+                        ])
+                    )
+                    workflow = replace(
+                        self.workflow,
+                        finance_research_agent=agents[0],
+                        ai_research_agent=agents[1],
+                        sports_research_agent=agents[2],
+                        story_summary_agent=StorySummaryAgent(client=summary_client, model="gpt-test"),
+                        chief_editor=LLMChiefEditor(client=editor_client, model="gpt-test"),
+                    )
+
+                    def fetch_articles(agent, feed):
+                        if feed != agent.config.feeds[0]:
+                            return []
+                        namespace = "{http://www.w3.org/2005/Atom}" if kind == "atom" else ""
+                        root = ET.Element(f"{namespace}feed" if kind == "atom" else "rss")
+                        parent = root if kind == "atom" else ET.SubElement(root, "channel")
+                        domain = agent.config.domain
+                        slug = domain.lower().replace(" ", "-")
+                        for label, hour in (("Newest", 12), ("Selected", 11)):
+                            entry = ET.SubElement(parent, f"{namespace}entry" if kind == "atom" else "item")
+                            ET.SubElement(entry, f"{namespace}title").text = f"{label} {domain}"
+                            if not missing_summary or label == "Newest":
+                                ET.SubElement(entry, f"{namespace}summary" if kind == "atom" else "description").text = "Original feed summary."
+                            ET.SubElement(entry, f"{namespace}published" if kind == "atom" else "pubDate").text = f"2027-01-01T{hour}:00:00Z"
+                            url = f"https://example.com/{slug}/{label.lower()}"
+                            if kind == "atom":
+                                ET.SubElement(entry, f"{namespace}link", href=url, rel="alternate")
+                            else:
+                                ET.SubElement(entry, "link").text = url
+                        parser = agent._parse_atom_articles if kind == "atom" else agent._parse_rss_articles
+                        return parser(ET.fromstring(ET.tostring(root)), feed.source_name)
+
+                    with patch.object(RssResearchAgent, "_fetch_articles", autospec=True, side_effect=fetch_articles):
+                        result = workflow.run()
+
+                    contents = result["instagram_story_contents"]
+                    self.assertEqual([item["rank"] for item in contents], [1, 2, 3])
+                    self.assertEqual(len(contents), 3)
+                    for item in contents:
+                        story = item["story"]
+                        slug = story["domain"].lower().replace(" ", "-")
+                        self.assertEqual(story["source_url"], f"https://example.com/{slug}/selected")
+                        self.assertEqual(story["headline"], f"Selected {story['domain']}")
+                        self.assertEqual(story["summary"], "Generated summary." if missing_summary else "Original feed summary.")
+                    self.assertEqual(summary_client.responses.parse.call_count, 3 if missing_summary else 0)
+                    editor_client.responses.parse.assert_called_once()
+                    self.assertNotIn("source_url", editor_client.responses.parse.call_args.kwargs["input"])
+                    for client in clients:
+                        client.responses.parse.assert_called_once()
+                        self.assertNotIn("source_url", client.responses.parse.call_args.kwargs["input"])
+                    for call in summary_client.responses.parse.call_args_list:
+                        self.assertNotIn("source_url", call.kwargs["input"])
 
     def test_missing_rss_summary_is_generated_before_editorial_work(self):
         self.finance_story["summary"] = MISSING_RSS_SUMMARY

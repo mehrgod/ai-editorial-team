@@ -5,6 +5,7 @@ import html
 import re
 from typing import Iterable, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
 
@@ -37,6 +38,7 @@ class RssArticle:
     summary: str
     published_at: Optional[datetime]
     source_name: str
+    source_url: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -180,12 +182,15 @@ class RssResearchAgent:
         )
 
     def _story_from_article(self, article: RssArticle, reason: str) -> Story:
-        return {
+        story: Story = {
             "domain": self.config.domain,
             "headline": article.title,
             "summary": article.summary,
             "reason": reason,
         }
+        if article.source_url is not None:
+            story["source_url"] = article.source_url
+        return story
 
     def _pending_story(self, assessed_count: int) -> Story:
         domain = self.config.domain
@@ -214,7 +219,9 @@ class RssResearchAgent:
             published = _element_text(item, "pubDate") or _element_text(
                 item, "{http://purl.org/dc/elements/1.1/}date"
             )
-            article = _build_article(title, summary, published, source_name)
+            article = _build_article(
+                title, summary, published, source_name, item.findtext("link")
+            )
             if article:
                 articles.append(article)
 
@@ -233,7 +240,13 @@ class RssResearchAgent:
             published = _element_text(
                 entry, "{http://www.w3.org/2005/Atom}updated"
             ) or _element_text(entry, "{http://www.w3.org/2005/Atom}published")
-            article = _build_article(title, summary, published, source_name)
+            source_url = None
+            for link in entry.findall("{http://www.w3.org/2005/Atom}link"):
+                if link.get("rel") in (None, "alternate"):
+                    source_url = _valid_source_url(link.get("href"))
+                    if source_url is not None:
+                        break
+            article = _build_article(title, summary, published, source_name, source_url)
             if article:
                 articles.append(article)
 
@@ -329,7 +342,11 @@ def _element_text(parent: ET.Element, name: str) -> str:
 
 
 def _build_article(
-    title: str, summary: str, published: str, source_name: str
+    title: str,
+    summary: str,
+    published: str,
+    source_name: str,
+    source_url: str | None = None,
 ) -> Optional[RssArticle]:
     if not title:
         return None
@@ -339,7 +356,25 @@ def _build_article(
         summary=summary or MISSING_RSS_SUMMARY,
         published_at=_parse_datetime(published),
         source_name=source_name,
+        source_url=_valid_source_url(source_url),
     )
+
+
+def _valid_source_url(value: str | None) -> str | None:
+    if not value:
+        return None
+    value = value.strip()
+    if any(character.isspace() or ord(character) < 32 or ord(character) == 127 for character in value):
+        return None
+    try:
+        parsed = urlsplit(value)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return None
+        # Accessing port also rejects malformed and out-of-range port numbers.
+        parsed.port
+    except ValueError:
+        return None
+    return value
 
 
 def _parse_datetime(value: str) -> Optional[datetime]:
