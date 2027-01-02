@@ -6,6 +6,7 @@ from typing import Callable, List
 from langgraph.graph import END, START, StateGraph
 from typing_extensions import Annotated, TypedDict
 
+from ai_editorial_team.application.run_metrics import record_node
 from ai_editorial_team.domain.models import (
     EditorialPackage,
     InstagramStoryContent,
@@ -104,17 +105,26 @@ class EditorialWorkflow:
     def _build_graph(self):
         graph = StateGraph(EditorialGraphState)
 
-        graph.add_node(FINANCE_NODE, self._research_node(self.finance_research_agent))
-        graph.add_node(AI_NODE, self._research_node(self.ai_research_agent))
-        graph.add_node(SPORTS_NODE, self._research_node(self.sports_research_agent))
-        graph.add_node(EDITOR_NODE, self._chief_editor_node)
-        graph.add_node(X_CONTENT_NODE, self._x_content_node)
-        graph.add_node(INSTAGRAM_NODE, self._instagram_content_node)
-        graph.add_node(IMAGE_PROMPT_NODE, self._image_prompt_node)
-        graph.add_node(IMAGE_GENERATOR_NODE, self._image_generator_node)
-        graph.add_node(S3_IMAGE_STORAGE_NODE, self._s3_image_storage_node)
-        graph.add_node(INSTAGRAM_PUBLISHER_NODE, self._instagram_publisher_node)
-        graph.add_node(X_PUBLISHER_NODE, self._x_publisher_node)
+        for name, node, publication_key in (
+            (FINANCE_NODE, self._research_node(self.finance_research_agent), None),
+            (AI_NODE, self._research_node(self.ai_research_agent), None),
+            (SPORTS_NODE, self._research_node(self.sports_research_agent), None),
+            (EDITOR_NODE, self._chief_editor_node, None),
+            (X_CONTENT_NODE, self._x_content_node, None),
+            (INSTAGRAM_NODE, self._instagram_content_node, None),
+            (IMAGE_PROMPT_NODE, self._image_prompt_node, None),
+            (IMAGE_GENERATOR_NODE, self._image_generator_node, None),
+            (S3_IMAGE_STORAGE_NODE, self._s3_image_storage_node, None),
+            (
+                INSTAGRAM_PUBLISHER_NODE,
+                self._instagram_publisher_node,
+                "instagram_publication",
+            ),
+            (X_PUBLISHER_NODE, self._x_publisher_node, "x_publication"),
+        ):
+            graph.add_node(
+                name, record_node(name, node, publication_key=publication_key)
+            )
 
         graph.add_edge(START, FINANCE_NODE)
         graph.add_edge(START, AI_NODE)

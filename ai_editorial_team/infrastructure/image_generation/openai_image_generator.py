@@ -7,6 +7,7 @@ from typing import Callable
 
 from openai import OpenAI, OpenAIError
 
+from ai_editorial_team.application.run_metrics import api_call
 from ai_editorial_team.domain.models import GeneratedImage
 from ai_editorial_team.domain.ports import ImageGenerator
 from ai_editorial_team.infrastructure.openai.config import OpenAIInfrastructureError
@@ -48,12 +49,16 @@ class OpenAIImageGenerator(ImageGenerator):
 
     def generate(self, image_prompt: str) -> GeneratedImage:
         try:
-            response = self.client.images.generate(
-                model=self.model,
-                prompt=image_prompt,
-                size="1024x1024",
-                output_format="png",
-            )
+            with api_call(
+                "image", self.model, size="1024x1024", output_format="png"
+            ) as returned:
+                response = self.client.images.generate(
+                    model=self.model,
+                    prompt=image_prompt,
+                    size="1024x1024",
+                    output_format="png",
+                )
+                returned(response)
         except OpenAIError as exc:
             raise OpenAIImageGenerationError(
                 f"OpenAI image generation request failed: {exc}"

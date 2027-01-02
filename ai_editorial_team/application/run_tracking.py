@@ -5,6 +5,7 @@ from time import perf_counter
 from typing import Callable, Protocol
 from uuid import UUID, uuid4
 
+from ai_editorial_team.application.run_metrics import RunStepRepository, run_metrics
 from ai_editorial_team.domain.models import EditorialPackage, RankedStory
 from ai_editorial_team.domain.ports import RunRepository
 
@@ -32,6 +33,7 @@ class RunTrackedEditorialWorkflow:
     uuid_factory: Callable[[], UUID] = uuid4
     now_factory: Callable[[], datetime] = _utc_now
     timer: Callable[[], float] = perf_counter
+    step_repository: RunStepRepository | None = None
 
     def run(self) -> EditorialPackage:
         run_id = self.uuid_factory()
@@ -41,7 +43,8 @@ class RunTrackedEditorialWorkflow:
         self.run_repository.create_run(run_id, started_at)
 
         try:
-            result = self.workflow.run()
+            with run_metrics(run_id, self.step_repository):
+                result = self.workflow.run()
             ranked_stories: list[RankedStory] = [
                 {
                     "rank": story_content["rank"],

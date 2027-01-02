@@ -60,6 +60,9 @@ def main() -> None:
         PostgresRunRepository,
         PostgresRunRepositoryError,
     )
+    from ai_editorial_team.infrastructure.persistence.postgres_run_step_repository import (
+        PostgresRunStepRepository,
+    )
     from ai_editorial_team.infrastructure.research.rss_agents import (
         RssFeedError,
         create_ai_research_agent,
@@ -88,6 +91,7 @@ def main() -> None:
 
     try:
         openai_bundle = create_openai_client_bundle_from_env()
+        run_repository = PostgresRunRepository.from_env()
         workflow = RunTrackedEditorialWorkflow(
             workflow=EditorialWorkflow(
                 finance_research_agent=create_finance_research_agent(
@@ -147,7 +151,8 @@ def main() -> None:
                     UnavailablePublisher,
                 ),
             ),
-            run_repository=PostgresRunRepository.from_env(),
+            run_repository=run_repository,
+            step_repository=PostgresRunStepRepository(run_repository.database_url),
         )
         run_cli(workflow)
     except (

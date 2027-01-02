@@ -4,6 +4,7 @@ from typing import Generic, Type, TypeVar
 from openai import OpenAI, OpenAIError
 from pydantic import BaseModel, ValidationError
 
+from ai_editorial_team.application.run_metrics import api_call
 from ai_editorial_team.infrastructure.openai.config import OpenAIInfrastructureError
 
 
@@ -27,17 +28,17 @@ class OpenAIStructuredAgent(ABC, Generic[ResponseModelT, ContextT, DomainResultT
         response_model = self.response_model()
 
         try:
-            response = self._client.responses.parse(
-                model=self._model,
-                instructions=self.instructions(),
-                input=input_payload,
-                text_format=response_model,
-                store=False,
-            )
+            with api_call("text", self._model) as returned:
+                response = self._client.responses.parse(
+                    model=self._model,
+                    instructions=self.instructions(),
+                    input=input_payload,
+                    text_format=response_model,
+                    store=False,
+                )
+                returned(response)
         except OpenAIError as exc:
-            raise OpenAIStructuredAgentError(
-                self.error_message(exc)
-            ) from exc
+            raise OpenAIStructuredAgentError(self.error_message(exc)) from exc
         except ValidationError as exc:
             raise OpenAIStructuredAgentError(
                 self.validation_error_message(exc)
@@ -45,9 +46,7 @@ class OpenAIStructuredAgent(ABC, Generic[ResponseModelT, ContextT, DomainResultT
 
         parsed = response.output_parsed
         if parsed is None:
-            raise OpenAIStructuredAgentError(
-                self.empty_output_message()
-            )
+            raise OpenAIStructuredAgentError(self.empty_output_message())
 
         return self.to_domain_result(parsed, context)
 
